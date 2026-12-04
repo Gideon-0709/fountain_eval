@@ -3,12 +3,12 @@
   "publication_status": "released",
   "interfaces": [
     {
-      "digest": "707a791cf4b02edb3db09d8af41c88554f04b23003cc50f927f8c2471f3fb7a4",
-      "id": "native-2@0.1.0"
+      "digest": "c17efcd399cfca2c602aefeeedc353908c758993bda07280a405a6bcf5010c1d",
+      "id": "native-2@0.1.1"
     },
     {
-      "digest": "cd09e650211607a3a814c33325ebe4015fb4aae925caa1f8118c69dcb66e64d5",
-      "id": "native-3@0.1.0"
+      "digest": "f1941f15066b8aa78d9aa3da65f69cca7dd857cba897243f18d0129c7301dcca",
+      "id": "native-3@0.1.1"
     },
     {
       "digest": "6a574b7d66e97c711ee320fe051387d904aa033959cf7a58e4567f8f172d3bec",

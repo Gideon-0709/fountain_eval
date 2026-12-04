@@ -165,7 +165,7 @@ fn summary_contains_config_environment_versions_and_results_before_findings() {
         "synthetic-test-fixture",
         "### Test results",
         "PASS",
-        "native-2@0.1.0",
+        "native-2@0.1.1",
     ] {
         assert!(first.contains(value), "{value}");
     }
@@ -509,7 +509,7 @@ fn workflow_grids_keep_encoding_phases_separate_and_show_every_round_trip_geomet
 }
 
 #[test]
-fn stage_table_preserves_combined_interval_and_adds_to_diagnostic_total() {
+fn stage_table_displays_one_decode_interval_and_separate_inclusive_counters() {
     let mut r = support::record("native-2", "rq");
     for event in r
         .diagnostics
@@ -527,6 +527,7 @@ fn stage_table_preserves_combined_interval_and_adds_to_diagnostic_total() {
                 "exclusive_ns":intervals,
                 "unattributed_ns":if worker == 0 {6000} else {3000},
             },
+            "internal":{"back_substitution_ns":4500,"lu_solve_ns":2200},
             "link_coverage":{
                 "L07":{"interval":"ingestion-and-solve","scope":"combined parent"},
                 "L08":{"interval":"ingestion-and-solve","scope":"combined parent"},
@@ -535,7 +536,16 @@ fn stage_table_preserves_combined_interval_and_adds_to_diagnostic_total() {
         });
     }
     let md = report::markdown(&r);
-    assert!(md.contains("| ingestion and solve (L07, L08 · combined) | 6.000 | 50.0% |"));
+    let link = report_section(&md, "## Link tests (L)");
+    let (encode, decode) = link.split_once("#### Decode · mean µs/block").unwrap();
+    assert!(encode.contains("#### Encode · mean µs/block"));
+    assert!(encode.contains("| Stage | Mean µs/block | Share of lifecycle (%) |"));
+    assert!(!encode.contains("#####"));
+    assert!(decode.contains("##### Decode details · L07"));
+    assert!(md.contains("| ingestion and solve (L07) | 6.000 | 50.0% |"));
+    assert!(!report_section(&md, "## Link tests (L)").contains("L08"));
+    assert!(md.contains("| Back substitution | 4.500 |"));
+    assert!(md.contains("| Solve with LU factors | 2.200 |"));
     assert!(md.contains("| component release (L10) | 2.000 | 16.7% |"));
     assert!(
         md.find("| diagnostic query overhead |").unwrap()

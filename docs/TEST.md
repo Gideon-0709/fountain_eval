@@ -208,12 +208,15 @@ Stage names describe work, not a particular engine version's function layout. I 
 | L04 | Source loading and padding. | Input import, ID assignment, allocation and zero-padding required for this block. Report actual and padded source counts. |
 | L05 | Plan application / intermediate-symbol computation. | Apply the prepared work to payload storage. Include operator calls actually made by this path. Link to its operation histogram and O measurements. |
 | L06 | Requested symbol generation. | Source/repair selection, coefficient or degree-set work, instruction generation/dispatch and payload operations for the specified outputs. Report first-output and subsequent-output costs when observable. |
-| L07 | Decode input ingestion. | Received-symbol registration, storage and duplicate handling. Some engines perform solving within this call; the parent interval must retain that combined cost. |
-| L08 | Decode constraint and solve progression. | Constraint construction, solve attempts and recovered-data computation. Use supported internal observations for finer attribution; solver-specific names are optional diagnostic children. |
+| L07 | Decode input and solve. | From the first input submission through the completion check after the last consumed symbol. The report counts this interval once. It shows consumed source and repair counts, and available inclusive solver timers, in the decode details. |
 | L09 | Output materialization. | Produce the owned application output from internal storage, including actual copying and allocation. A borrowed view is a different boundary and cannot replace this row silently. |
 | L10 | Component release. | Destroy coding contexts and their internal operator/callback resources after output handoff. Caller-owned output remains valid for verification outside timing. |
 | L11 | Recorded encoding-operation replay. | Generate and capture the real operation sequence outside the replay timer, then execute it against fixed payload state. Isolates the execution portion of encoding. |
 | L12 | Recorded decoding-operation replay. | Capture an actual decode scenario's sequence and replay it under its required state. Different loss/order scenarios can yield different programs; retain that provenance. |
+
+The released 0.1.0 evidence tags the same decode interval with L07 and L08. L07 identifies the single step in the report, including coverage. The remaining stage numbers retain their established meanings.
+
+The L encode stage table reports one interval for L05. The direct native encoder executes operations as it generates them. L02 measures the one-time cost of building a plan. W03 measures encoding a block with a prepared plan. Its diagnostic record includes the instruction loop and operator binding, measured jointly by older native drivers and separately by current native drivers.
 
 L02 constructs a new symbolic plan per observation, including scheme setup, extracting operations and setting the execution mode. Outside the timer, apply the retained plan and compare repair outputs with a rebuilt encoder. The independent arithmetic check remains V09. L03 validates the cloned list and separately checks application of the source plan. W01 separately measures fresh-process complete encoding; there is no dedicated fresh-process plan-only row. A separate cached-plan hit must not masquerade as fast plan generation. A fresh process controls process-local caches, but does not establish cold CPU caches or a cold OS page cache.
 

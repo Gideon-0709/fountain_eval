@@ -220,8 +220,9 @@ impl Plan {
         for action in &self.operations {
             op.execute(action);
         }
+        stages.mark("execute-cached-operations");
         self.inner.inner.manager.set_operator(op);
-        stages.mark("plan-application-and-binding");
+        stages.mark("bind-operator");
     }
     pub fn repair_base(&self) -> usize {
         self.inner.base

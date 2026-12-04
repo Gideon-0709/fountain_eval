@@ -64,8 +64,8 @@ const FAMILIES: [(&str, &[&str]); 4] = [
             "Loading and padding",
             "Plan application",
             "Symbol generation",
-            "Decode ingestion",
-            "Solve progression",
+            "Decode input and solve",
+            "", // The 0.1.0 catalog maps L08 to the same interval as L07.
             "Output materialization",
             "Release",
             "Encode replay",
@@ -770,6 +770,9 @@ fn link_results(out: &mut String, components: &[Component]) {
                         &["Stage", "Mean µs/block", "Share of lifecycle (%)"],
                         rows,
                     );
+                    if !encode {
+                        decode_solver_details(out, c, &id);
+                    }
                 }
             }
             if !any {
@@ -783,7 +786,7 @@ fn link_results(out: &mut String, components: &[Component]) {
     out.push_str("### Detailed results\n\n");
     if components.iter().any(|c| accepts(c, "chain/")) {
         out.push_str("#### Encoding plans (L02–L03) · median ms/call\n\n");
-        out.push_str("L02 builds a new plan. L03 clones the stored instructions. L05 covers applying the plan to source data inside the Encode workflow.\n\n");
+        out.push_str("L02 builds a new plan. L03 clones the stored instructions. In L05 the native encoder executes operations as it generates them. W03 measures encoding a block with a prepared plan.\n\n");
         link_scale_table(
             out,
             components,
@@ -824,6 +827,54 @@ fn link_results(out: &mut String, components: &[Component]) {
     measurement_details(out, components, independent);
     measurement_details(out, components, Coverage::LinkStages);
     family_coverage(out, components, "L");
+}
+
+/// Use only diagnostics observed on every worker for this case.
+fn diagnostic_mean(diagnostic: &Value, key: &str) -> Option<f64> {
+    let observations = diagnostic["observations"].as_u64()?;
+    let stat = &diagnostic["metrics"][key];
+    (observations > 0 && stat["n"].as_u64() == Some(observations))
+        .then(|| stat["mean"].as_f64())
+        .flatten()
+}
+
+fn decode_solver_details(out: &mut String, c: &Component, id: &str) {
+    let Some(d) = c.diagnostic_summaries.get(id) else {
+        return;
+    };
+    let rows = [
+        ("sparse_input_ns", "Insert sparse equations"),
+        ("bp_inactivation_ns", "Belief propagation and inactivation"),
+        ("phase_change_ns", "Transition to the dense system"),
+        ("lu_decomposition_ns", "LU decomposition"),
+        ("lu_solve_ns", "Solve with LU factors"),
+        ("back_substitution_ns", "Back substitution"),
+    ]
+    .into_iter()
+    .filter_map(|(key, label)| {
+        let ns = diagnostic_mean(d, &format!("observation/internal/{key}"))?;
+        Some(vec![label.into(), decimal(ns / 1e3)])
+    })
+    .collect::<Vec<_>>();
+    if !rows.is_empty() {
+        out.push_str("##### Decode details · L07\n\nEngine counters are inclusive and can overlap. Each value is elapsed time per block.\n\n");
+        if let (Some(source), Some(repair)) = (
+            diagnostic_mean(d, "observation/received_sources"),
+            diagnostic_mean(d, "observation/received_repairs"),
+        ) {
+            let _ = writeln!(
+                out,
+                "Mean symbols consumed per block · {source} source and {repair} repair.\n"
+            );
+        }
+        table(out, &["Solver phase", "Mean µs/block"], rows);
+    } else if let Some(reason) = d["metrics"]["observation/internal/reason"]["variants"]
+        .as_array()
+        .and_then(|v| v.first())
+        .and_then(|v| v["value"].as_str())
+    {
+        let _ = writeln!(out, "Decode details · {}.\n", cell(reason));
+    }
 }
 
 fn link_scale_table(
@@ -938,6 +989,10 @@ fn stage_families(metrics: &Value, stage: &str) -> String {
                 .then_some(family)
         })
         .collect::<Vec<_>>();
+    // The released workload assigned two family tags to this one stopwatch.
+    if stage == "ingestion-and-solve" && families.contains(&"L07") {
+        return "L07".into();
+    }
     let combined = families.iter().any(|family| {
         metrics[format!("observation/link_coverage/{family}/scope")]["variants"]
             .as_array()
@@ -1374,7 +1429,7 @@ fn exclusion_reasons(out: &mut String, components: &[Component], scope: Coverage
 fn family_coverage(out: &mut String, components: &[Component], selected: &str) {
     if selected == "L" {
         out.push_str(
-            "L01 and L04–L10 count observed stage cases. Their workflow timings appear in W.\n\n",
+            "L01, L04–L07, L09 and L10 count observed stage cases. Their workflow timings appear in W.\n\n",
         );
     }
     for (prefix, labels) in FAMILIES
@@ -1384,6 +1439,7 @@ fn family_coverage(out: &mut String, components: &[Component], selected: &str) {
         let mut rows: Vec<_> = labels
             .iter()
             .enumerate()
+            .filter(|(_, label)| !label.is_empty())
             .map(|(index, label)| {
                 let n = index + 1;
                 let family = format!("{prefix}{n:02}");

@@ -115,8 +115,13 @@ pub fn recipe(test: &TestReference) -> Result<Recipe> {
     })
 }
 pub fn interface(family: &str) -> Identity {
+    let version = if family == "product-abi" {
+        "0.1.0"
+    } else {
+        "0.1.1"
+    };
     Identity {
-        id: format!("{family}@0.1.0"),
+        id: format!("{family}@{version}"),
         digest: util::digest(&(
             family,
             capabilities(family),
@@ -241,7 +246,18 @@ pub fn supports(family: &str, test: &str) -> bool {
 }
 pub fn registered_interface(identity: &Identity, test: &str) -> bool {
     let family = identity.id.split('@').next().unwrap_or("");
-    supports(family, test) && identity == &interface(family)
+    // Keep completed comparisons from the released native adapters verifiable.
+    let previous_native = matches!(
+        (identity.id.as_str(), identity.digest.as_str()),
+        (
+            "native-2@0.1.0",
+            "707a791cf4b02edb3db09d8af41c88554f04b23003cc50f927f8c2471f3fb7a4"
+        ) | (
+            "native-3@0.1.0",
+            "cd09e650211607a3a814c33325ebe4015fb4aae925caa1f8118c69dcb66e64d5"
+        )
+    );
+    supports(family, test) && (identity == &interface(family) || previous_native)
 }
 pub fn list() -> Value {
     let interfaces = ["native-2", "native-3", "product-abi"].map(interface);
