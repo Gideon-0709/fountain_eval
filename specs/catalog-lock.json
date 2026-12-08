@@ -1,24 +1,36 @@
 {
   "format_version": 1,
-  "publication_status": "released",
   "interfaces": [
     {
-      "digest": "c17efcd399cfca2c602aefeeedc353908c758993bda07280a405a6bcf5010c1d",
-      "id": "native-2@0.1.1"
+      "digest": "cf4746e122710e70378e28f6d3a4a0aaba6a4e2e9fa04043273116378bf06be6",
+      "id": "native-2@0.1.3"
     },
     {
-      "digest": "f1941f15066b8aa78d9aa3da65f69cca7dd857cba897243f18d0129c7301dcca",
-      "id": "native-3@0.1.1"
+      "digest": "3f180147ea8b0ada2c52efb57d0144554724f0fb6c051cec8f324e9e9068581d",
+      "id": "native-3@0.1.3"
     },
     {
-      "digest": "6a574b7d66e97c711ee320fe051387d904aa033959cf7a58e4567f8f172d3bec",
-      "id": "product-abi@0.1.0"
+      "digest": "6eea308594ebf9e2d5f986782f578b90312d92ccfd3aa537f686e2cbc43f42cd",
+      "id": "product-abi@0.1.2"
     }
   ],
+  "publication_status": "released",
   "tests": [
     {
       "digest": "7f7f9047fa1d30b714919945246f1eb82a6b1583330613fce412c90b6ffdbb23",
       "id": "0.1.0"
+    },
+    {
+      "digest": "d7296fbc1a98ff73bf318353c774c99071bc97c2473a2dc0cd508a027b29d64f",
+      "id": "0.1.1"
+    },
+    {
+      "digest": "6bab6dec0c27bd031b0195117421c2e61495b92c4a3f0d1691fe4daaf204477d",
+      "id": "0.1.2"
+    },
+    {
+      "digest": "409e9c1fa959e662edd7a985a06c4977432431c85f026df53e19e812ab04c591",
+      "id": "0.1.2-w03"
     }
   ]
 }

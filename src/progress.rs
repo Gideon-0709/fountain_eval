@@ -237,14 +237,15 @@ pub fn phase_started(name: &str) {
     );
 }
 fn v_failed(r: &Record) -> bool {
-    r.validation.iter().any(|e| {
-        e["severity"] == "fatal"
-            && e["status"] == "failed"
-            && r.recipe
-                .as_ref()
-                .and_then(|p| p.checks.get(e["case"].as_str().unwrap_or("")))
-                .is_some_and(|c| c.spec.validation_family().is_some())
-    })
+    r.request.test.version == "0.1.0"
+        && r.validation.iter().any(|e| {
+            e["severity"] == "fatal"
+                && e["status"] == "failed"
+                && r.recipe
+                    .as_ref()
+                    .and_then(|p| p.checks.get(e["case"].as_str().unwrap_or("")))
+                    .is_some_and(|c| c.spec.validation_family().is_some())
+        })
 }
 fn totals(r: &Record, name: &str) -> (usize, usize, &'static str) {
     let Some(p) = &r.recipe else {
@@ -312,6 +313,9 @@ pub fn phase_finished(r: &Record, name: &str, success: bool) {
             r.correctness.fatal_failures.len()
         );
     }
+    if name == "validate" && !v_failed(r) && !r.correctness.fatal_failures.is_empty() {
+        let _ = write!(text, " | {} fatal", r.correctness.fatal_failures.len());
+    }
     if name == "measure" {
         let incomplete = r
             .samples
@@ -370,7 +374,7 @@ pub fn plan(r: &Record) {
 }
 pub fn component_finished(r: &Record) {
     let success = matches!(r.status.as_str(), "succeeded" | "prepared");
-    phase_finished(r, &r.stage, success);
+    phase_finished(r, &r.stage, success || r.stage == "complete");
     let mut text = format!(
         "C{} {} | {:.1} s",
         r.configuration.component_id,
@@ -554,7 +558,8 @@ impl<'a> DriverProgress<'a> {
             return "  LIVE  Preparation: checking native capabilities".into();
         }
         let (previous, mut total, unit) = totals(self.record, self.mode);
-        if self.mode == "validate" && self.fatals > 0 {
+        if self.record.request.test.version == "0.1.0" && self.mode == "validate" && self.fatals > 0
+        {
             total = self.record.recipe.as_ref().map_or(0, |p| {
                 p.checks
                     .values()
@@ -570,7 +575,12 @@ impl<'a> DriverProgress<'a> {
             let _ = write!(text, " | {} warnings", self.warnings);
         }
         if self.fatals > 0 {
-            let _ = write!(text, " | {} fatal; continuing V checks", self.fatals);
+            let rest = if self.record.request.test.version == "0.1.0" {
+                "V checks"
+            } else {
+                "scheduled tests"
+            };
+            let _ = write!(text, " | {} fatal; continuing {rest}", self.fatals);
         }
         let incomplete = self.incomplete
             + if matches!(self.mode, "measure" | "first-use") {
@@ -657,8 +667,20 @@ impl<'a> DriverProgress<'a> {
             && event["status"] == "failed"
             && event["rule"] == "execution-integrity"
             && event["message"].as_str().is_some();
+        if kind == "case_failure" {
+            self.fatals += 1;
+            return (self.fatals == 1).then(|| {
+                format!(
+                    "  FATAL {}: {}; continuing scheduled tests",
+                    stage(self.mode),
+                    concise(event["message"].as_str().unwrap_or("case failed"))
+                )
+            });
+        }
         if integrity_failure
-            && (self.mode != "validate" || check.spec.validation_family().is_none())
+            && (self.mode != "validate"
+                || (self.record.request.test.version == "0.1.0"
+                    && check.spec.validation_family().is_none()))
         {
             self.invalid = true;
             return Some(format!(
@@ -688,12 +710,17 @@ impl<'a> DriverProgress<'a> {
                     self.fatals += 1;
                     if self.fatals == 1 {
                         return Some(format!(
-                            "  FATAL Validation: {}; continuing remaining V checks",
+                            "  FATAL Validation: {}; continuing {}",
                             concise(
                                 event["message"]
                                     .as_str()
                                     .unwrap_or("check failed; details in report")
-                            )
+                            ),
+                            if self.record.request.test.version == "0.1.0" {
+                                "remaining V checks"
+                            } else {
+                                "remaining checks and scheduled tests"
+                            }
                         ));
                     }
                 }

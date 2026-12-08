@@ -48,7 +48,13 @@ fn help_and_full_catalog_are_available() {
     let output = cli(&t, &["list"]);
     let catalog = json(&output);
     assert_eq!(catalog["interfaces"].as_array().unwrap().len(), 3);
-    assert_eq!(catalog["test_versions"].as_array().unwrap().len(), 1);
+    let versions: Vec<_> = catalog["test_versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|recipe| recipe["identity"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(versions, ["0.1.0", "0.1.1", "0.1.2", "0.1.2-w03"]);
     assert_eq!(
         catalog["test_versions"][0]["checks"]
             .as_object()

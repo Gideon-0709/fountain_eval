@@ -46,7 +46,9 @@ feval_workspace/
 
 The activation record is stored at `$XDG_STATE_HOME/feval/active.json` or `~/.local/state/feval/active.json`. Use `feval --help` for a command list and `feval run --help` or `feval help init` for command-specific options.
 
-Set `test` to a test content version. Use `feval list` to inspect the catalog. See [TEST](docs/TEST.md) for the test plan. Each configured selection runs its applicable checks. If validation finds a fatal error for one selection, performance tests for that selection stop and the batch continues with the next selection.
+The default 0.1.2 suite measures ordinary W03 replay and both prepared routes on supported Arena builds. To measure W03 at 1024 and 4096 bytes with eight repairs, use `test = "0.1.2-w03"`. SIMD keeps its per-operation path. To select `fountain-optimized-engine`, set `scheme.source` to the scheme crate in the upstream Engine 3 checkout, so the facade and the operator share one native Engine type.
+
+Set `test` to a test content version. Use `feval list` to inspect the catalog. See [TEST](docs/TEST.md) for the test plan. Each configured selection runs its applicable checks. Test content 0.1.1 records fatal findings and continues all applicable V checks, O/L/W prechecks, timings and diagnostics. A completed selection with fatal findings returns a failure and its samples are excluded from comparison. Configurations explicitly pinned to 0.1.0 reproduce its original stop rule.
 
 `inspect`, `prepare` and `run` use the active workspace's `fountain-eval.toml`. Use `--config` for another file inside that workspace. A relative `--config` is resolved from the workspace root. Local component paths are always relative to the selected config's directory.
 
@@ -89,7 +91,7 @@ operator2 = "path:../fountain-arena-operator#MemoryDataOperator"
 engine3 = "path:../erasure_coding_lib/fountain_engine"
 operator3 = { source = "path:../erasure_coding_lib/fountain_operators#SimdDataOperator", features = ["simd"] }
 scheme = "rq"
-test = "0.1.0"
+test = "0.1.2"
 ```
 
 Indices are nonnegative integers, may be sparse, and execute in numeric order. There is no implicit pairing across indices and no cross-product. Every C receives the complete T; unsupported cases stay visible with a reason. Engine-only runs test standalone plan generation/export. Operator-only runs test the pure-operator surface. The missing production component is never added to enable codec tests. Supporting trait dependencies and the engine-only scalar validation helper are recorded separately from selected components. A product engine alone currently has no exposed standalone planning API and is reported unsupported with explicit skipped cases.
@@ -114,7 +116,7 @@ Use an inline table when an engine or operator needs Cargo features:
 engine0 = "registry:fountain_engine@2.1.0"
 operator0 = { source = "registry:fountain_operators@2.0.0#SimdDataOperator", features = ["simd"], default-features = false }
 scheme = "rq"
-test = "0.1.0"
+test = "0.1.2"
 ```
 
 `source` accepts the same reference syntax as the string form. `features` defaults to an empty list, and `default-features` defaults to `false`. Set `default-features = true` to request the crate's default feature set. Cargo may also enable features through other dependencies. The report index records the requested options and Cargo's resolved features for the measurement and diagnostic builds. Diagnostic-only features requested by an interface are applied to its diagnostic build.
@@ -129,7 +131,7 @@ A local development configuration can be:
 engine0 = "path:../erasure_coding_lib/fountain_engine"
 operator0 = { source = "path:../erasure_coding_lib/fountain_operators#SimdDataOperator", features = ["simd"] }
 scheme = "r10"
-test = "0.1.0"
+test = "0.1.2"
 ```
 
 Local, Git and registry inputs are source choices. They do not create different user-facing test modes. Rust API and product ABI are the invocation boundaries; I selects the registered integration and validates it by compilation and probing.
@@ -143,7 +145,7 @@ Default sources are deterministic: public engine 2.1 uses registered `fountain_s
 ```toml
 engine0 = "registry:fountain_engine@2.1.0"
 operator0 = { source = "registry:fountain_operators@2.0.0#SlabDataOperator", features = ["simd"] }
-test = "0.1.0"
+test = "0.1.2"
 
 [scheme]
 name = "rq"
@@ -163,7 +165,7 @@ To build the actual product shared library from an authorized monorepo checkout:
 engine0 = "path:../erasure_coding_lib/fountain_bin_ffi"
 operator0 = { source = "path:../erasure_coding_lib/fountain_operators#SlabDataOperator", features = ["simd"] }
 scheme = "rq"
-test = "0.1.0"
+test = "0.1.2"
 ```
 
 The product uses its bundled scheme; an explicit external `scheme.source` is rejected. Binary and callback dependencies, hashes and loader evidence are recorded separately. Select a callback operator compatible with the product's registered trait dependency.

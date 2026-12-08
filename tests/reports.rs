@@ -165,7 +165,7 @@ fn summary_contains_config_environment_versions_and_results_before_findings() {
         "synthetic-test-fixture",
         "### Test results",
         "PASS",
-        "native-2@0.1.1",
+        "native-2@0.1.3",
     ] {
         assert!(first.contains(value), "{value}");
     }
@@ -307,7 +307,7 @@ fn failed_measurement_separates_partial_and_rejected_cases() {
     assert!(workflow.contains("| C0 | 1644 | 0 | 1643 | 1644 |"));
     assert!(workflow.contains("| C0 | 1 | 0 |"));
     assert!(operation.contains("Complete sample sets not accepted"));
-    assert!(md.contains("Not measured"));
+    assert!(md.contains("No accepted measurements"));
 }
 
 #[test]

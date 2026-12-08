@@ -18,7 +18,7 @@ pub const DEFAULT_CONFIG_NAME: &str = "fountain-eval.toml";
 
 const STARTER_CONFIG: &str = r#"# Select a code scheme and a test content version for this run.
 scheme = "rq"
-test = "0.1.0"
+test = "0.1.2"
 
 # C0 tests encoding-plan construction with a public engine.
 engine0 = "registry:fountain_engine@2.1.0"

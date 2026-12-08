@@ -121,6 +121,8 @@ pub struct Record {
     pub recipe: Option<Recipe>,
     pub built: Option<Built>,
     pub validation: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub execution_failures: Vec<Value>,
     pub samples: Vec<Sample>,
     #[serde(default)]
     pub diagnostics: Vec<Value>,
@@ -143,7 +145,17 @@ pub fn stage_states(record: &Record) -> BTreeMap<&'static str, &str> {
         .into_iter()
         .enumerate()
         .map(|(i, name)| {
-            let state = if i < completed {
+            let case_failed = (name == "validate"
+                && record
+                    .validation
+                    .iter()
+                    .any(|v| v["status"] == "failed" && v["severity"] == "fatal"))
+                || record.execution_failures.iter().any(|v| {
+                    v["phase"] == name || (name == "measure" && v["phase"] == "first-use")
+                });
+            let state = if case_failed {
+                "failed"
+            } else if i < completed {
                 "succeeded"
             } else if name == record.stage {
                 match record.status.as_str() {
@@ -280,6 +292,9 @@ pub fn compare_summaries(
     )
 }
 pub fn validate_samples(record: &Record) -> Result<()> {
+    if !record.execution_failures.is_empty() {
+        return Err("case failures during measurement or diagnostics".into());
+    }
     let recipe = record.recipe.as_ref().ok_or("missing recipe")?;
     let family = record
         .quadruple
@@ -287,7 +302,7 @@ pub fn validate_samples(record: &Record) -> Result<()> {
         .map(|q| q.i.id.split('@').next().unwrap_or(""))
         .or_else(|| record.built.as_ref().map(|b| b.family.as_str()))
         .ok_or("missing interface identity")?;
-    let canonical = catalog::plan(
+    let canonical = catalog::plan_with_replay(
         &record.request.test,
         &record.request.scheme,
         family,
@@ -296,6 +311,12 @@ pub fn validate_samples(record: &Record) -> Result<()> {
             .components
             .scope()
             .map_err(|e| e.to_string())?,
+        record
+            .built
+            .as_ref()
+            .map(|b| &b.components)
+            .unwrap_or(&Value::Null)["arena_prepared_replay"]
+            == true,
     )?;
     if serde_json::to_value(recipe).map_err(|e| e.to_string())?
         != serde_json::to_value(&canonical).map_err(|e| e.to_string())?

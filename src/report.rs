@@ -223,6 +223,15 @@ fn metric(c: &Component, id: &str, kind: Metric) -> String {
     {
         return "Skipped".into();
     }
+    if c.status != "succeeded"
+        && let Some(row) = case_rows(c).find(|row| row["case"] == id)
+    {
+        match row["measurement"]["status"].as_str() {
+            Some("failed") => return "Failed".into(),
+            Some("recorded" | "incomplete") => return "Not accepted".into(),
+            _ => {}
+        }
+    }
     let Some(s) = c
         .summary
         .iter()
@@ -650,7 +659,13 @@ fn validation_results(out: &mut String, components: &[Component]) {
                     title(&c.correctness.status),
                     checked,
                     pending,
-                    c.correctness.fatal_failures.len().to_string(),
+                    c.correctness
+                        .fatal_failures
+                        .iter()
+                        .filter_map(|f| f["case"].as_str())
+                        .collect::<BTreeSet<_>>()
+                        .len()
+                        .to_string(),
                     c.correctness.warnings.len().to_string(),
                 ]
             })
@@ -669,7 +684,7 @@ fn accepts(c: &Component, prefix: &str) -> bool {
 
 fn performance_summary(c: &Component) -> String {
     if c.status != "succeeded" {
-        return format!("Not measured · {} unaccepted samples", c.sample_count);
+        return format!("{} samples recorded · not accepted", c.sample_count);
     }
     let count = Coverage::Timing(None).counts(c).completed;
     let incomplete = c.summary.iter().filter(|s| s.incomplete > 0).count();
@@ -715,7 +730,7 @@ fn operation_results(out: &mut String, components: &[Component]) {
         table(out, &headers, rows);
     }
     if !measured {
-        out.push_str("Not measured.\n\n");
+        out.push_str("No accepted measurements.\n\n");
     }
     out.push_str("### Detailed results\n\n");
     measurement_details(out, components, scope);
@@ -776,11 +791,11 @@ fn link_results(out: &mut String, components: &[Component]) {
                 }
             }
             if !any {
-                out.push_str("Not measured.\n\n");
+                out.push_str("No accepted measurements.\n\n");
             }
         }
     } else {
-        out.push_str("Encode and decode stages were not measured.\n\n");
+        out.push_str("No accepted encode or decode stage measurements.\n\n");
     }
 
     out.push_str("### Detailed results\n\n");
@@ -821,7 +836,7 @@ fn link_results(out: &mut String, components: &[Component]) {
             link_scale_table(out, components, "B (bytes/symbol)", &replay);
         }
     } else {
-        out.push_str("Independent plan and replay timings were not measured.\n\n");
+        out.push_str("No accepted independent plan or replay timings.\n\n");
     }
     out.push_str("#### Link coverage details\n\n");
     measurement_details(out, components, independent);
@@ -1082,6 +1097,47 @@ fn workflow_results(out: &mut String, components: &[Component]) {
     out.push_str("## Workflow tests (W)\n\n### Summary\n\n");
     let scope = Coverage::Timing(Some("workflow"));
     measurement_summary(out, components, &[scope]);
+    if components
+        .iter()
+        .any(|c| crate::catalog::has_replay_routes(&c.request.test.version))
+    {
+        out.push_str("### W03 cached-plan replay\n\nK=512, eight repairs. Source-equivalent Gbit/s uses the median time through owned repair outputs, including block loading and operator binding. Preparation is outside the timer.\n\n");
+        let rows = [1024, 4096]
+            .into_iter()
+            .flat_map(|width| {
+                [
+                    crate::w03::Replay::Baseline,
+                    crate::w03::Replay::Whole,
+                    crate::w03::Replay::Segmented,
+                ]
+                .map(|route| (vec![width.to_string(), route.name().into()], (width, route)))
+            })
+            .collect::<Vec<_>>();
+        matrix(
+            out,
+            components,
+            &["Bytes/symbol", "Replay"],
+            &rows,
+            |c, &(width, route)| {
+                let mut id = format!(
+                    "workflow/reuse-encode/{}/k512/b{width}/r8",
+                    c.request.scheme.name
+                );
+                if route != crate::w03::Replay::Baseline {
+                    id.push('/');
+                    id.push_str(route.name());
+                }
+                metric(c, &id, Metric::SourceRate)
+            },
+        );
+        if components
+            .iter()
+            .all(|c| c.request.test.version == crate::catalog::W03_FOCUSED)
+        {
+            measurement_details(out, components, scope);
+            return;
+        }
+    }
     out.push_str("### Key results · Precode, Encode and Decode\n\n");
     let measured = components.iter().any(|c| accepts(c, "workflow/"));
     if measured {
@@ -1116,7 +1172,7 @@ fn workflow_results(out: &mut String, components: &[Component]) {
             )
         });
     } else {
-        out.push_str("Not measured.\n\n");
+        out.push_str("No accepted measurements.\n\n");
     }
 
     out.push_str("### Detailed results\n\n");
@@ -1250,6 +1306,7 @@ impl Coverage {
                 Some("skipped") => counts.excluded += 1,
                 Some("not_executed") => counts.pending += 1,
                 Some("passed") => counts.completed += 1,
+                Some("failed") if !matches!(self, Self::Validation) => counts.partial += 1,
                 Some("failed") => {
                     counts.completed += 1;
                     if entry["severity"] == "fatal" {
@@ -1641,10 +1698,10 @@ fn problem_key(c: &Component, finding: &Value) -> String {
     )
 }
 fn affected_cases(out: &mut String, findings: &[Finding<'_>]) {
-    let mut rows = BTreeMap::<u32, (usize, BTreeSet<&str>)>::new();
+    let mut rows = BTreeMap::<u32, (BTreeSet<&str>, BTreeSet<&str>)>::new();
     for (c, finding) in findings {
         let row = rows.entry(c.component_id).or_default();
-        row.0 += 1;
+        row.0.insert(finding["case"].as_str().unwrap_or(""));
         if let Some(check) = c
             .plan
             .as_ref()
@@ -1665,7 +1722,7 @@ fn affected_cases(out: &mut String, findings: &[Finding<'_>]) {
                     } else {
                         families.into_iter().collect::<Vec<_>>().join(", ")
                     },
-                    count.to_string(),
+                    count.len().to_string(),
                 ]
             })
             .collect(),
@@ -1711,8 +1768,19 @@ fn findings(out: &mut String, components: &[Component]) {
     fatal_findings(out, components);
     for c in components
         .iter()
-        .filter(|c| c.stage == "validate" && !c.correctness.fatal_failures.is_empty())
+        .filter(|c| c.stage == "complete" && !c.correctness.fatal_failures.is_empty())
     {
+        let _ = writeln!(
+            out,
+            "C{} · All scheduled cases were attempted. Fatal findings exclude this component from performance comparisons.\n",
+            c.component_id
+        );
+    }
+    for c in components.iter().filter(|c| {
+        c.request.test.version == "0.1.0"
+            && c.stage == "validate"
+            && !c.correctness.fatal_failures.is_empty()
+    }) {
         let _ = writeln!(
             out,
             "C{} · Fatal validation findings blocked O/L/W measurements.\n",
@@ -2035,7 +2103,14 @@ pub fn comparison(value: &Value) -> String {
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let catalog = crate::content::cases();
+    let version = value["interface_equivalence"]["contract"]["id"]
+        .as_str()
+        .unwrap_or("");
+    let show_replay = crate::catalog::has_replay_routes(version);
+    let mut catalog = crate::content::cases();
+    if show_replay {
+        catalog = crate::w03::cases(catalog, version == crate::catalog::W03_FOCUSED);
+    }
     let cases: BTreeMap<_, _> = catalog.iter().map(|c| (c.id.as_str(), c)).collect();
     let mut boundary_examples = std::collections::BTreeSet::new();
     let shown: Vec<_> = all_rows
@@ -2052,7 +2127,12 @@ pub fn comparison(value: &Value) -> String {
                         .is_some_and(|warnings| !warnings.is_empty())
                 })
                 && boundary_examples.insert(case.workload.as_str());
-            (important(case) || boundary).then_some((row, *case))
+            let w03 = show_replay
+                && case.workload == "reuse-encode"
+                && case.k == 512
+                && matches!(case.width, 1024 | 4096)
+                && case.repairs == 8;
+            (important(case) || boundary || w03).then_some((row, *case))
         })
         .collect();
     let mut change_counts = [0; 4];
@@ -2197,6 +2277,10 @@ fn comparison_label(case: &crate::content::Case) -> String {
     };
     let family = case.family.split(',').next().unwrap_or(&case.family);
     let mut label = format!("{family} · {name}");
+    let route = crate::w03::Replay::of(case);
+    if case.workload == "reuse-encode" && route != crate::w03::Replay::Baseline {
+        let _ = write!(label, " · {}", route.name());
+    }
     if case.category == "operation" {
         let _ = write!(
             label,

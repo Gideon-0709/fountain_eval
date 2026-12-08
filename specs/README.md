@@ -14,7 +14,7 @@ Config syntax is framework-owned. T owns workloads, severity, timing and metrics
 
 Resolved C records engine/operator/scheme package identities, the selected operator type, source digests, requested Cargo build options, algorithm selection and dependency provenance. Resolved features are retained in the normal driver, diagnostic driver and product library graphs as applicable. I/T identities contain `id` and `digest`. E contains common conditions and their digest, including configured scheme name/mode, plus separate runtime observations. Scheme implementation versions belong to C rather than E.
 
-`specs/catalog-lock.json` records compact I/T identity seals for the whole internal candidate. Package, I and T remain on the planned 0.1.0 baseline; no release is implied. A whole-content T identity is independent of per-run applicability and interface family. Registered content is expanded for the configured scheme and capabilities, preserving every registered case. Different draft content digests are not treated as equivalent.
+`specs/catalog-lock.json` records compact I/T identity seals for the whole internal candidate. The catalog retains 0.1.0 and 0.1.1 and defaults to 0.1.2. The additional 0.1.2-w03 profile uses the same W03 workload at two widths with V02 arithmetic checks. A whole-content T identity is independent of per-run applicability and interface family. Registered content is expanded for the configured scheme and capabilities, preserving every registered case. Different draft content digests are not treated as equivalent.
 
 ## Applicability and coverage
 
@@ -47,7 +47,7 @@ Invocation deadlines and process-group cleanup remain enforced. SIGINT produces 
 
 ## Validation and samples
 
-Validation includes case, rule, fatal/warning severity, passed/failed status and witness. Boundary events carry operation arguments, width, dispatch, scope, expected/actual values and explanation. A failed warning-level check is non-blocking; its witness identifies observed data rather than proving equality with the reference.
+Validation includes case, rule, fatal/warning severity, passed/failed status and witness. Boundary events carry operation arguments, width, dispatch, scope, expected/actual values and explanation. For test content 0.1.1, a failed validation event records a correctness verdict and the driver continues. A measurement or diagnostic failure produces a case_failure event with case, phase, worker, iteration (null on preparation failure), message and structured finding. A failed warning-level check is non-blocking; its witness identifies observed data rather than proving equality with the reference.
 
 Samples include case, worker, repetition, elapsed nanoseconds, payload bytes, operation count, outcome, details and witness. Boundary measurements contain grouped observations accounting for the T-derived number of calls; rejected boundary calls are labelled rather than counted as successful byte operations. Warmup results are not samples. Initialization, output inspection and serialization are outside operator timing. Codec output-ready timing includes construction and loading through owned output. Lifecycle cases include destruction; the details retain both boundaries.
 

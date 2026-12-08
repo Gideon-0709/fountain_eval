@@ -13,6 +13,27 @@ pub const WORKLOADS: &str = include_str!("../drivers/workloads.rs");
 pub const CONTRACTS: &str = include_str!("../drivers/contracts.rs");
 pub const TELEMETRY: &str = include_str!("../drivers/telemetry.rs");
 pub const COMMON: &str = include_str!("../drivers/common.rs");
+const LEGACY_DRIVER: &str = include_str!("../specs/0.1.0/common.rs");
+pub const W03_FOCUSED: &str = "0.1.2-w03";
+const TEST_VERSIONS: [&str; 4] = ["0.1.0", "0.1.1", "0.1.2", W03_FOCUSED];
+pub fn has_replay_routes(version: &str) -> bool {
+    matches!(version, "0.1.2" | W03_FOCUSED)
+}
+pub(crate) fn workload_source(version: &str) -> &'static str {
+    if has_replay_routes(version) {
+        WORKLOADS
+    } else {
+        include_str!("../specs/0.1.1/workloads.rs")
+    }
+}
+pub(crate) const W03: &str = include_str!("w03.rs");
+pub(crate) fn driver_source(version: &str) -> &'static str {
+    if version == "0.1.0" {
+        LEGACY_DRIVER
+    } else {
+        COMMON
+    }
+}
 pub const FINDINGS: &str = include_str!("findings.rs");
 pub const OPERATOR: &str = include_str!("../drivers/operator.rs");
 pub const NATIVE: &str = include_str!("../drivers/native.rs");
@@ -45,13 +66,17 @@ impl Recipe {
     }
 }
 pub fn recipe(test: &TestReference) -> Result<Recipe> {
-    if test.version != "0.1.0" {
+    if !TEST_VERSIONS.contains(&test.version.as_str()) {
         return Err(format!(
             "unsupported: unknown test content version {}",
             test.version
         ));
     }
-    let checks: BTreeMap<_, _> = crate::content::cases()
+    let mut cases = crate::content::cases();
+    if has_replay_routes(&test.version) {
+        cases = crate::w03::cases(cases, test.version == W03_FOCUSED);
+    }
+    let checks: BTreeMap<_, _> = cases
         .into_iter()
         .map(|spec| {
             let check = Check {
@@ -72,7 +97,7 @@ pub fn recipe(test: &TestReference) -> Result<Recipe> {
             (check.spec.id.clone(), check)
         })
         .collect();
-    let definition = json!({"purpose":"formal","selection":"all applicable cases","workers":crate::content::WORKERS,
+    let mut definition = json!({"purpose":"formal","selection":"all applicable cases","workers":crate::content::WORKERS,
         "samples_per_worker":crate::content::SAMPLES_PER_WORKER,"warmups_per_worker":1,
         "case_order":"within each category: sorted, reversed, then rotated halfway across workers",
         "validation_order":"V01 through V11, stable case IDs within each family; then performance prechecks",
@@ -84,19 +109,38 @@ pub fn recipe(test: &TestReference) -> Result<Recipe> {
         "source_counts":crate::content::SOURCE_COUNTS,"symbol_widths":crate::content::SYMBOL_WIDTHS,
         "boundary_source_counts":crate::content::BOUNDARY_SOURCE_COUNTS,"boundary_widths":crate::content::BOUNDARY_WIDTHS,
         "case_count":checks.len(),"repetitions":crate::content::REPETITIONS});
+    if test.version != "0.1.0" {
+        definition["validation_failure"] = json!(
+            "attempt all applicable validation, measurement and diagnostic cases; retain fatal findings and reject the component after the suite completes"
+        );
+    }
+    if has_replay_routes(&test.version) {
+        definition["w03"] = json!({"routes":["baseline","prepared-whole","prepared-segmented-128"],"segment_bytes":crate::w03::SEGMENT_BYTES,"preparation":"slot resolution and predecessor replay before timing","timing":"fresh operator through owned repair outputs"});
+        if test.version == W03_FOCUSED {
+            definition["selection"] = json!(
+                "W03 at 1024 and 4096 bytes, eight repairs, all standard source counts; V02 at both widths"
+            );
+            definition["symbol_widths"] = json!([1024, 4096]);
+        }
+    }
     let digest = util::digest(&(
         &test.version,
         &definition,
         &checks,
         CONTENT,
-        COMMON,
+        driver_source(&test.version),
         FINDINGS,
         REFERENCE,
-        WORKLOADS,
+        workload_source(&test.version),
         CONTRACTS,
         TELEMETRY,
         include_str!("measurement.rs"),
     ));
+    let digest = if has_replay_routes(&test.version) {
+        util::digest(&(digest, W03))
+    } else {
+        digest
+    };
     Ok(Recipe {
         identity: Identity {
             id: test.version.clone(),
@@ -116,9 +160,9 @@ pub fn recipe(test: &TestReference) -> Result<Recipe> {
 }
 pub fn interface(family: &str) -> Identity {
     let version = if family == "product-abi" {
-        "0.1.0"
+        "0.1.2"
     } else {
-        "0.1.1"
+        "0.1.3"
     };
     Identity {
         id: format!("{family}@{version}"),
@@ -145,7 +189,7 @@ pub fn family(engine: &Package) -> Result<String> {
             .major,
     ) {
         ("fountain_engine", 2) if engine.version.starts_with("2.1.") => Ok("native-2".into()),
-        ("fountain_engine", 3) => Ok("native-3".into()),
+        ("fountain_engine", 3) | ("fountain-optimized-engine", 0) => Ok("native-3".into()),
         ("fountain_bin_ffi", _) => Ok("product-abi".into()),
         _ => Err(format!(
             "unsupported: no interface for {} {}",
@@ -188,11 +232,24 @@ pub fn plan(
     family: &str,
     scope: Scope,
 ) -> Result<Recipe> {
+    plan_with_replay(test, scheme, family, scope, false)
+}
+
+pub(crate) fn plan_with_replay(
+    test: &TestReference,
+    scheme: &SchemeSelection,
+    family: &str,
+    scope: Scope,
+    arena_replay: bool,
+) -> Result<Recipe> {
     validate_scheme(scheme)?;
     if !supports(family, &test.version) {
         return Err("unsupported: unknown interface capability set".into());
     }
     let mut recipe = recipe(test)?;
+    let mut available = capabilities(family);
+    available[crate::w03::CAPABILITY] =
+        json!(arena_replay && family == "native-3" && scope == Scope::Pair);
     for check in recipe.checks.values_mut() {
         if check
             .spec
@@ -223,13 +280,17 @@ pub fn plan(
             .spec
             .requires
             .iter()
-            .find(|name| capabilities(family)[name.as_str()] != true)
+            .find(|name| available[name.as_str()] != true)
         {
             check.skip = Some(crate::coverage::Skip {
                 code: "capability_unavailable".into(),
-                reason: format!(
-                    "{family} does not expose {required}; fused work remains in the corresponding codec parent"
-                ),
+                reason: if required == crate::w03::CAPABILITY {
+                    "Selected operator does not expose Arena prepared block replay".into()
+                } else {
+                    format!(
+                        "{family} does not expose {required}; fused work remains in the corresponding codec parent"
+                    )
+                },
             });
         }
     }
@@ -242,7 +303,7 @@ pub fn plan(
     Ok(recipe)
 }
 pub fn supports(family: &str, test: &str) -> bool {
-    test == "0.1.0" && matches!(family, "native-2" | "native-3" | "product-abi")
+    TEST_VERSIONS.contains(&test) && matches!(family, "native-2" | "native-3" | "product-abi")
 }
 pub fn registered_interface(identity: &Identity, test: &str) -> bool {
     let family = identity.id.split('@').next().unwrap_or("");
@@ -257,14 +318,45 @@ pub fn registered_interface(identity: &Identity, test: &str) -> bool {
             "cd09e650211607a3a814c33325ebe4015fb4aae925caa1f8118c69dcb66e64d5"
         )
     );
-    supports(family, test) && (identity == &interface(family) || previous_native)
+    let previous = matches!(
+        (identity.id.as_str(), identity.digest.as_str()),
+        (
+            "native-2@0.1.1",
+            "c17efcd399cfca2c602aefeeedc353908c758993bda07280a405a6bcf5010c1d"
+        ) | (
+            "native-3@0.1.1",
+            "f1941f15066b8aa78d9aa3da65f69cca7dd857cba897243f18d0129c7301dcca"
+        ) | (
+            "product-abi@0.1.0",
+            "6a574b7d66e97c711ee320fe051387d904aa033959cf7a58e4567f8f172d3bec"
+        )
+    );
+    let prior = [
+        (
+            "native-2@0.1.2",
+            "67aa5798d1e6e4b3f848a71a555095010e36c51669dcc7c90c4365a9af6674dd",
+        ),
+        (
+            "native-3@0.1.2",
+            "cd9b0218bb566abab6254fed4bfbf559f3be535473825ca05226161a8bf8eeda",
+        ),
+        (
+            "product-abi@0.1.1",
+            "8c0d47e8c7077208f0b9ed48bdfb78fea651be93f40989d8d4e7816fb882c9b2",
+        ),
+    ]
+    .contains(&(identity.id.as_str(), identity.digest.as_str()));
+    supports(family, test)
+        && ((!has_replay_routes(test) && prior)
+            || identity == &interface(family)
+            || (test == "0.1.0" && (previous_native || previous)))
 }
 pub fn list() -> Value {
     let interfaces = ["native-2", "native-3", "product-abi"].map(interface);
-    json!({"format_version":1,"publication_status":PUBLICATION_STATUS,"interfaces":interfaces,"test_versions":[recipe(&"0.1.0".parse().unwrap()).unwrap()],"schemes":[{"name":"rq","modes":["systematic"]},{"name":"r10","modes":["systematic"]}]})
+    json!({"format_version":1,"publication_status":PUBLICATION_STATUS,"interfaces":interfaces,"test_versions":TEST_VERSIONS.map(|v|recipe(&v.parse().unwrap()).unwrap()),"schemes":[{"name":"rq","modes":["systematic"]},{"name":"r10","modes":["systematic"]}]})
 }
 
 /// Compact release seal; the T digest covers every expanded case and semantic source.
 pub fn lock_entries() -> Value {
-    json!({"format_version":1,"publication_status":PUBLICATION_STATUS,"interfaces":(["native-2","native-3","product-abi"].map(interface)),"tests":[recipe(&"0.1.0".parse().unwrap()).unwrap().identity]})
+    json!({"format_version":1,"publication_status":PUBLICATION_STATUS,"interfaces":(["native-2","native-3","product-abi"].map(interface)),"tests":TEST_VERSIONS.map(|v|recipe(&v.parse().unwrap()).unwrap().identity)})
 }

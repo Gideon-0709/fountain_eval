@@ -147,21 +147,22 @@ fn validation_suite(plan: &Plan) {
     let mut checks: Vec<_> = plan.checks.values().filter(|c| c.skip.is_none()).collect();
     checks.sort_by(|a, b| a.spec.validation_key().cmp(&b.spec.validation_key()));
     let mut equivalent = BTreeMap::new();
-    let mut fatal = false;
     for check in checks {
-        if check.spec.validation_family().is_none() {
-            if fatal {
-                break;
-            }
-            validation(check, &mut equivalent);
-            continue;
-        }
-        // Each V case owns its fixture. A failed case must not suppress other V cases.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            validation(check, &mut equivalent);
-        }));
-        if let Err(error) = result {
-            fatal = true;
+        let _ = case_attempt(check, "validate", 0, None, || {
+            validation(check, &mut equivalent)
+        });
+    }
+}
+fn case_attempt<T>(
+    check: &Check,
+    mode: &str,
+    worker: usize,
+    iteration: Option<usize>,
+    run: impl FnOnce() -> T,
+) -> Option<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(value) => Some(value),
+        Err(error) => {
             let failure = findings::from_panic(
                 error,
                 findings::case_contract(&check.spec),
@@ -169,51 +170,60 @@ fn validation_suite(plan: &Plan) {
             );
             let message = failure.message;
             emit(
-                json!({"event":"validation","case":check.spec.id,"severity":"fatal",
-                "status":"failed","rule":"execution-integrity","phase":"validate",
-                "message":message,"witness":digest(message.as_bytes()),"finding":failure.violation}),
+                json!({"event":if mode == "validate" { "validation" } else { "case_failure" },
+                "case":check.spec.id, "severity":"fatal", "status":"failed", "rule":"execution-integrity",
+                "phase":mode, "worker":worker, "iteration":iteration, "message":message,
+                "witness":digest(message.as_bytes()), "finding":failure.violation}),
             );
+            None
         }
     }
 }
-fn measure(check: &Check, worker: usize, cold: bool) {
+fn measure(check: &Check, worker: usize, mode: &str) {
     let c = &check.spec;
     CURRENT.with(|x| *x.borrow_mut() = c.id.clone());
     let diagnostic = cfg!(feature = "diagnostics");
-    let prepared = findings::scope(
-        findings::case_contract(c),
-        findings::case_context(c),
-        || workloads::prepare(c),
-    );
+    let cold = mode == "first-use";
+    let Some(prepared) = case_attempt(check, mode, worker, None, || {
+        findings::scope(
+            findings::case_contract(c),
+            findings::case_context(c),
+            || workloads::prepare(c),
+        )
+    }) else {
+        return;
+    };
     let count = if cold || diagnostic {
         1
     } else {
         content::SAMPLES_PER_WORKER + 1
     };
     for iteration in 0..count {
-        let outcome = findings::scope(
-            findings::case_contract(c),
-            findings::case_context(c),
-            || workloads::run(c, &prepared, diagnostic),
-        );
-        if !cold && !diagnostic && iteration == 0 {
-            continue;
-        }
-        assert!(outcome.ns > 0, "unresolved zero-duration observation");
-        let rep = if cold || diagnostic {
-            worker
-        } else {
-            worker * content::SAMPLES_PER_WORKER + iteration - 1
-        };
-        if diagnostic {
-            emit(
-                json!({"event":"diagnostic","case":c.id,"worker":worker,"elapsed_ns":outcome.ns,"observation":outcome.details,"witness":outcome.witness,"resources":outcome.resources}),
+        case_attempt(check, mode, worker, Some(iteration), || {
+            let outcome = findings::scope(
+                findings::case_contract(c),
+                findings::case_context(c),
+                || workloads::run(c, &prepared, diagnostic),
             );
-        } else {
-            emit(
-                json!({"event":"sample","case":c.id,"repetition":rep,"worker":worker,"elapsed_ns":outcome.ns,"payload_bytes":c.payload_bytes(),"operations":if c.workload.ends_with("-replay"){outcome.details["calls"].as_u64().unwrap()}else{c.calls()},"witness":outcome.witness,"observation":outcome.observation,"details":outcome.details,"outcome":outcome.status}),
-            );
-        }
+            if !cold && !diagnostic && iteration == 0 {
+                return;
+            }
+            assert!(outcome.ns > 0, "unresolved zero-duration observation");
+            let rep = if cold || diagnostic {
+                worker
+            } else {
+                worker * content::SAMPLES_PER_WORKER + iteration - 1
+            };
+            if diagnostic {
+                emit(
+                    json!({"event":"diagnostic","case":c.id,"worker":worker,"elapsed_ns":outcome.ns,"observation":outcome.details,"witness":outcome.witness,"resources":outcome.resources}),
+                );
+            } else {
+                emit(
+                    json!({"event":"sample","case":c.id,"repetition":rep,"worker":worker,"elapsed_ns":outcome.ns,"payload_bytes":c.payload_bytes(),"operations":if c.workload.ends_with("-replay"){outcome.details["calls"].as_u64().unwrap()}else{c.calls()},"witness":outcome.witness,"observation":outcome.observation,"details":outcome.details,"outcome":outcome.status}),
+                );
+            }
+        });
     }
 }
 fn main() {
@@ -250,7 +260,7 @@ fn main() {
                         group.rotate_left(middle);
                     }
                     for check in group {
-                        measure(check, worker, false);
+                        measure(check, worker, mode);
                     }
                 }
             }
@@ -259,7 +269,7 @@ fn main() {
                 let id = args.get(3).expect("first-use case missing");
                 let check = &plan.checks[id];
                 assert!(check.skip.is_none() && check.spec.fresh_process);
-                measure(check, worker, true);
+                measure(check, worker, mode);
             }
             _ => panic!("unknown driver mode"),
         }

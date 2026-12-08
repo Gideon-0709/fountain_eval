@@ -177,3 +177,56 @@ fn warnings_alone_do_not_block_performance_but_family_reordering_is_rejected() {
             .contains("out-of-order")
     );
 }
+
+#[test]
+fn fatal_results_and_coverage_are_independent_in_the_current_suite() {
+    let mut r = support::record_version("native-2", "rq", "0.1.1");
+    let plan = r.recipe.as_ref().unwrap();
+    let last = r.validation.len() - 1;
+    // A V failure followed by a performance-precheck failure, with all cases registered.
+    for idx in [0, last] {
+        let event = &mut r.validation[idx];
+        event["status"] = json!("failed");
+        event["severity"] = json!("fatal");
+        event["rule"] = json!("execution-integrity");
+        event["message"] = json!("wrong arithmetic");
+        event["finding"] = support::violation(
+            event["case"].as_str().unwrap(),
+            "fixture.independent",
+            fountain_eval::findings::FailureKind::ValueMismatch,
+        );
+    }
+    assert_eq!(validation::verify_coverage(plan, &r.validation).unwrap(), 2);
+    assert!(validation::verify(plan, &r.validation).is_err());
+    r.status = "failed".into();
+    assert_eq!(validation::report(&r).fatal_failures.len(), 2);
+    assert_eq!(
+        fountain_eval::coverage::report(&r)["status"],
+        "completed_with_failures"
+    );
+    assert!(fountain_eval::evidence::validate_samples(&r).is_err());
+    r.validation.pop();
+    assert!(validation::verify_coverage(plan, &r.validation).is_err());
+    assert_eq!(fountain_eval::coverage::report(&r)["status"], "incomplete");
+}
+
+#[test]
+fn worker_cannot_signal_completion_after_omitting_cases_following_a_failure() {
+    use fountain_eval::{content::SAMPLES_PER_WORKER, execution::verify_worker_attempts};
+    let r = support::record_version("native-2", "rq", "0.1.1");
+    let mut p = r.recipe.unwrap();
+    p.cases.retain(|id| !p.checks[id].spec.fresh_process);
+    p.cases.truncate(2);
+    let first = &p.cases[0];
+    let last = &p.cases[1];
+    let mut events = vec![json!({"event":"case_failure","case":first,"iteration":null})];
+    assert!(verify_worker_attempts(&events, &p, "measure", 0, None).is_err());
+    events.push(json!({"event":"case_failure","case":last,"iteration":0}));
+    events.push(json!({"event":"case_failure","case":last,"iteration":1}));
+    for i in 1..SAMPLES_PER_WORKER {
+        events.push(json!({"event":"sample","case":last,"repetition":i}));
+    }
+    verify_worker_attempts(&events, &p, "measure", 0, None).unwrap();
+    events.push(json!({"event":"sample","case":last,"repetition":0}));
+    assert!(verify_worker_attempts(&events, &p, "measure", 0, None).is_err());
+}

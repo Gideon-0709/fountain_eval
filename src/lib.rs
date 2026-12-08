@@ -19,6 +19,7 @@ pub mod runner;
 pub mod source;
 pub mod util;
 pub mod validation;
+pub mod w03;
 
 pub mod report;
 

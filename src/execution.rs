@@ -111,6 +111,7 @@ pub fn start(configuration: RunConfiguration, prepare_only: bool) -> Result<(Pat
     let (id, directory) = new_directory(&options.output)?;
     let mut clock = PhaseClock::new();
     let mut record = Record {
+        execution_failures: Vec::new(),
         format_version: 1,
         run_id: id,
         status: "running".into(),
@@ -166,7 +167,7 @@ pub fn start(configuration: RunConfiguration, prepare_only: bool) -> Result<(Pat
         let family = catalog::family(&engine)?;
         let recipe = catalog::plan(&record.request.test, &record.request.scheme, &family, scope)?;
         record.recipe = Some(recipe.clone());
-        crate::progress::plan(&record);
+
         if recipe.validation_cases().is_empty() {
             return Err("unsupported: no test cases are applicable to this single component; see the complete coverage plan".into());
         }
@@ -196,7 +197,17 @@ pub fn start(configuration: RunConfiguration, prepare_only: bool) -> Result<(Pat
             &environment.conditions,
         )?;
         util::write_json(&directory.join("build.json"), &built)?;
+        if built.components["arena_prepared_replay"] == true {
+            record.recipe = Some(catalog::plan_with_replay(
+                &record.request.test,
+                &record.request.scheme,
+                &family,
+                scope,
+                true,
+            )?);
+        }
         record.built = Some(built);
+        crate::progress::plan(&record);
         clock.enter(&mut record, "probe");
         evidence::save(&directory, &record)?;
         invoke(&directory, &record, "describe")?;
@@ -246,7 +257,7 @@ pub(crate) fn from_prepared_record(
     record.error = None;
     let result = util::catch(|| {
         catalog::verify_lock()?;
-        let recipe = catalog::plan(
+        let recipe = catalog::plan_with_replay(
             &record.request.test,
             &record.request.scheme,
             &built.family,
@@ -255,6 +266,7 @@ pub(crate) fn from_prepared_record(
                 .components
                 .scope()
                 .map_err(|e| e.to_string())?,
+            built.components["arena_prepared_replay"] == true,
         )?;
         let tuple = record.quadruple.as_mut().ok_or("missing prepared tuple")?;
         if recipe.identity != tuple.t
@@ -322,7 +334,7 @@ fn execute(directory: &Path, record: &mut Record, clock: &mut PhaseClock) -> Res
     collect_validation(directory, record, "validate");
     outcome?;
     let recipe = record.recipe.as_ref().ok_or("missing recipe")?;
-    crate::validation::verify(recipe, &record.validation)?;
+    let fatal_checks = crate::validation::verify_coverage(recipe, &record.validation)?;
     record.correctness = crate::validation::report(record);
     util::write_json(&directory.join("validation.json"), &record.validation)?;
     clock.enter(record, "measure");
@@ -371,6 +383,13 @@ fn execute(directory: &Path, record: &mut Record, clock: &mut PhaseClock) -> Res
             None,
         )?;
     }
+    if fatal_checks > 0 || !record.execution_failures.is_empty() {
+        record.stage = "complete".into();
+        return Err(format!(
+            "{fatal_checks} fatal validation findings and {} measurement or diagnostic failures; all scheduled cases attempted",
+            record.execution_failures.len()
+        ));
+    }
     evidence::validate_samples(record)?;
     record.summary = crate::measurement::summarize(&record.samples)?;
     record.stage = "complete".into();
@@ -396,6 +415,16 @@ fn run_measurement(
                 }
             } else if value["event"] == "diagnostic" {
                 record.diagnostics.push(value);
+            } else if value["event"] == "case_failure"
+                || (record.request.test.version != "0.1.0"
+                    && value["event"] == "validation"
+                    && value["phase"] == mode)
+            {
+                let mut failure = value;
+                if let Some(message) = failure["message"].as_str() {
+                    failure["message"] = json!(crate::validation::message_summary(message));
+                }
+                record.execution_failures.push(failure);
             } else if value["event"] == "validation" {
                 if let Some(old) = record
                     .validation
@@ -519,13 +548,26 @@ fn invoke_worker(
     if events[0]["worker"] != worker || events[0]["diagnostic"] != (mode == "diagnose") {
         return Err("driver worker or instrumentation identity mismatch".into());
     }
-    for event in events
-        .iter()
-        .filter(|e| matches!(e["event"].as_str(), Some("sample" | "diagnostic")))
-    {
+    for event in events.iter().filter(|e| {
+        matches!(
+            e["event"].as_str(),
+            Some("sample" | "diagnostic" | "case_failure")
+        )
+    }) {
         if event["worker"] != worker || case.is_some_and(|c| event["case"] != c) {
             return Err("event assigned to the wrong worker/case".into());
         }
+    }
+    if record.request.test.version != "0.1.0"
+        && matches!(mode, "measure" | "diagnose" | "first-use")
+    {
+        verify_worker_attempts(
+            &events,
+            record.recipe.as_ref().ok_or("missing recipe")?,
+            mode,
+            worker,
+            case,
+        )?;
     }
     if let Some(library) = &built.product_library
         && mode == "describe"
@@ -542,6 +584,81 @@ fn invoke_worker(
     }
     Ok(events)
 }
+/// Each planned observation needs a sample or a case failure, including on failed runs.
+/// Preparation failures account for this worker's dependent observations only.
+pub fn verify_worker_attempts(
+    events: &[Value],
+    plan: &catalog::Recipe,
+    mode: &str,
+    worker: usize,
+    fresh_case: Option<&str>,
+) -> Result<()> {
+    use std::collections::BTreeSet;
+    let count = if mode == "measure" {
+        crate::content::SAMPLES_PER_WORKER
+    } else {
+        1
+    };
+    let mut pending: BTreeSet<_> = plan
+        .cases
+        .iter()
+        .filter(|id| {
+            let check = &plan.checks[*id];
+            check.spec.fresh_process == (mode == "first-use")
+                && (mode != "first-use" || fresh_case == Some(id.as_str()))
+                && (mode != "diagnose" || check.spec.category != "operation")
+        })
+        .flat_map(|id| (0..count).map(move |i| (id.as_str(), i)))
+        .collect();
+    let mut warmup_failures = BTreeSet::new();
+    for event in events {
+        let Some(id) = event["case"].as_str() else {
+            continue;
+        };
+        let observation = match event["event"].as_str() {
+            Some("diagnostic") => 0,
+            Some("sample") => {
+                let rep = event["repetition"]
+                    .as_u64()
+                    .ok_or("missing sample repetition")? as usize;
+                rep.checked_sub(worker * count)
+                    .ok_or("wrong worker repetition")?
+            }
+            Some("case_failure") => {
+                let iteration = event
+                    .get("iteration")
+                    .ok_or("missing case failure iteration")?;
+                if iteration.is_null() {
+                    for i in 0..count {
+                        if !pending.remove(&(id, i)) {
+                            return Err("unexpected or duplicate preparation failure".into());
+                        }
+                    }
+                    continue;
+                }
+                let i = iteration.as_u64().ok_or("invalid case failure iteration")? as usize;
+                if mode == "measure" && i == 0 {
+                    if !pending.contains(&(id, 0)) || !warmup_failures.insert(id) {
+                        return Err("unexpected warmup failure".into());
+                    }
+                    continue;
+                }
+                if mode == "measure" { i - 1 } else { i }
+            }
+            _ => continue,
+        };
+        if !pending.remove(&(id, observation)) {
+            return Err("unexpected or duplicate worker observation".into());
+        }
+    }
+    if !pending.is_empty() {
+        return Err(format!(
+            "{} scheduled worker observations missing",
+            pending.len()
+        ));
+    }
+    Ok(())
+}
 pub fn check_events(events: &[Value], built: &Built, record: &Record, mode: &str) -> Result<()> {
     let first = events.first().ok_or("empty driver output")?;
     let last = events.last().ok_or("empty driver output")?;
@@ -557,6 +674,33 @@ pub fn check_events(events: &[Value], built: &Built, record: &Record, mode: &str
         "sample"
     };
     for event in &events[1..events.len() - 1] {
+        if event["event"] == "case_failure" && matches!(mode, "measure" | "first-use" | "diagnose")
+        {
+            let id = event["case"]
+                .as_str()
+                .ok_or("case failure missing case ID")?;
+            let recipe = record.recipe.as_ref().ok_or("missing recipe")?;
+            let check = recipe.checks.get(id).ok_or("unregistered case failure")?;
+            let violation: crate::findings::Violation =
+                serde_json::from_value(event["finding"].clone())
+                    .map_err(|_| "invalid case failure")?;
+            if recipe.identity.id == "0.1.0"
+                || event["phase"] != mode
+                || event["severity"] != "fatal"
+                || event["rule"] != "execution-integrity"
+                || event["status"] != "failed"
+                || event["message"].as_str().is_none()
+                || !violation.validate(id)
+                || check.skip.is_some()
+                || check.measurement_skip.is_some()
+                || !check.measured
+                || check.spec.fresh_process != (mode == "first-use")
+                || (mode == "diagnose" && check.spec.category == "operation")
+            {
+                return Err("case failure does not match the execution plan".into());
+            }
+            continue;
+        }
         if mode == "describe" || event["event"] != allowed {
             return Err("unexpected driver event".into());
         }

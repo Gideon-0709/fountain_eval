@@ -25,6 +25,15 @@ pub struct Check {
 
 /// Verify the registered check coverage. Only fatal mismatches reject execution.
 pub fn verify(recipe: &Recipe, events: &[Value]) -> Result<()> {
+    let failures = verify_coverage(recipe, events)?;
+    if failures > 0 {
+        return Err(format!("{failures} fatal correctness checks failed"));
+    }
+    Ok(())
+}
+
+/// Verify protocol, applicability and ordering independently of the correctness verdict.
+pub fn verify_coverage(recipe: &Recipe, events: &[Value]) -> Result<usize> {
     let mut seen = BTreeSet::new();
     let mut fatal = 0;
     let mut v_fatal = false;
@@ -89,23 +98,24 @@ pub fn verify(recipe: &Recipe, events: &[Value]) -> Result<()> {
             return Err("validation witness missing".into());
         }
     }
+    let legacy_stop = recipe.identity.id == "0.1.0" && v_fatal;
     let expected: Vec<_> = recipe
         .validation_cases()
         .into_iter()
-        .filter(|case| !v_fatal || recipe.checks[case].spec.validation_family().is_some())
+        .filter(|case| !legacy_stop || recipe.checks[case].spec.validation_family().is_some())
         .collect();
     if events
         .iter()
         .map(|e| e["case"].as_str().unwrap())
         .ne(expected.iter().map(String::as_str))
     {
-        return Err(if v_fatal {
+        return Err(if legacy_stop {
             "incomplete or out-of-order V evidence, or O/L/W executed after V fatal".into()
         } else {
             "incomplete or out-of-order correctness evidence".into()
         });
     }
-    if fatal > 0 {
+    if recipe.identity.id == "0.1.0" && fatal > 0 {
         return Err(if v_fatal {
             format!(
                 "{fatal} fatal correctness checks failed; all {} applicable V checks completed; O/L/W were not executed",
@@ -115,7 +125,7 @@ pub fn verify(recipe: &Recipe, events: &[Value]) -> Result<()> {
             format!("{fatal} fatal performance prechecks failed")
         });
     }
-    Ok(())
+    Ok(fatal)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -191,6 +201,9 @@ pub fn report(record: &Record) -> Report {
             }
         }
     }
+    // Preserve the independent validation evidence even when timing the same case also fails.
+    out.fatal_failures
+        .extend(record.execution_failures.iter().cloned());
     out.warnings = warnings.into_values().collect();
     if let Some(error) = &record.error
         && matches!(record.stage.as_str(), "validate" | "measure" | "diagnose")

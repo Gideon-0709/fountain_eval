@@ -1,6 +1,6 @@
 # Fountain evaluation tests
 
-This guide describes **0.1.0** test content. It defines the workloads, fixtures, correctness criteria and measurement methods. See [DESIGN](DESIGN.md) for framework architecture and the [README](../README.md) for CLI usage.
+This guide describes **0.1.2** test content. It defines the workloads, fixtures, correctness criteria and measurement methods. See [DESIGN](DESIGN.md) for framework architecture and the [README](../README.md) for CLI usage.
 
 The full catalog contains 5,017 concrete cases across RQ and R10. Each selected C receives the same catalog with explicit applicability. The configured scheme and available component surfaces determine which cases execute. Engine-only C executes standalone plan construction and operation-list cloning. Operator-only C executes the pure-operator surface. Missing components, unavailable capabilities and the R10 K<4 domain are reported as skips. Applicable cases blocked by a fatal failure remain unexecuted.
 
@@ -45,7 +45,7 @@ Reference-matching and reference-deviating implementations are both timed. The f
 
 For each C, validation runs in order from **V01 through V11**, with stable case-ID order within a family. All independent applicable V cases execute even if earlier cases report fatal findings. This includes V06 boundary checks whose performance measurements belong to O. A failed case retains its first failing assertion; dependent steps within that case stop there, while the next case starts with its own fixture. The report aggregates every failing V case and all warnings.
 
-After V completes, **any fatal blocks all O/L/W prechecks and measurements for that C**. Warnings alone do not block them. A C without V-applicable capabilities proceeds to its applicable performance prechecks. Other configured Cs still execute. A process abort, crash, timeout or interruption can prevent V completion; remaining checks stay explicitly unexecuted. No automatic retry, enlarged repair budget or relaxed timeout turns an attempt into a pass.
+Every applicable O/L/W precheck, worker, fresh-process measurement and diagnostic is scheduled even after a fatal correctness finding. Each independent case uses its own fixture. A failed timed iteration is recorded and the remaining iterations continue. A preparation failure applies to that case in that worker, which then proceeds to the next case. Fatal findings fail the selection after the suite finishes and exclude its samples from formal comparisons. Other configured selections continue. A process crash, malformed protocol, timeout or interruption can still prevent completion. Coverage retains the observed prefix. No automatic retry, enlarged repair budget or relaxed timeout turns an attempt into a pass.
 
 ## Validation tests (V01–V11)
 
@@ -106,7 +106,7 @@ Insertion, lookup and explicit sharing have no instruction-enum counterpart and 
 
 Successful evidence records the number and kind of comparisons and the observation limits. A direct method may delegate to `execute`; agreement still checks the exposed contract, not whether a fast override exists. Two identically wrong primitive implementations can agree here: V02/V03 provide their independent value/ownership checks. Conversely, a batch defect shared by direct and `execute` is detected by comparison with the elementary sequence.
 
-The responsibility is explicit: **V02 checks arithmetic values; V03 checks storage and ownership; V05 checks alternate entry points and compositions.** These are different assertions, even when a comparison must execute a primitive again. Families run in numeric order, and every case starts from its own fixture rather than depending on an earlier family's success. Fatal findings block O/L/W after all applicable V checks complete.
+The responsibility is explicit: **V02 checks arithmetic values; V03 checks storage and ownership; V05 checks alternate entry points and compositions.** These are different assertions, even when a comparison must execute a primitive again. Families run in numeric order, and every case starts from its own fixture rather than depending on an earlier family's success. Independent O/L/W work continues after fatal findings. The historical 0.1.0 suite gated O/L/W on successful validation.
 
 ### V06 — Boundary contracts and semantic observations
 
@@ -254,6 +254,12 @@ The single-block W02 eight-repair case provides the representative encoding chai
 Encoding output cases separate source-symbol materialization and repair generation. The requested R specifies how many repair symbols the encoder must produce. The W02 case paired with link-stage observations uses eight repairs. Its precode interval covers scheme and storage setup, source loading and padding, and preparation of intermediate symbols. Its repair interval runs from the ready encoder to materialization of the eight repairs. Samples must expose both intervals to derive separate phase rates.
 
 W04 and W05 prepare decoder input ahead of timing. The timed W05 recovery interval starts at decoder construction and ends when the recovered source block is materialized.
+
+W03 keeps the native per-operation replay baseline. For an Engine 3 pair selecting Arena's `MemoryDataOperator`, the build checks the public whole-symbol and segmented replay APIs against the frozen package. When available, each baseline case also runs `prepared-whole` and `prepared-segmented-128`. Both reuse the slot plan across blocks. The latter runs a complete plan on each 128-byte segment. SIMD uses its existing baseline. Older Arena builds without the APIs record the two routes as unavailable.
+
+All three paths load a distinct predecessor outside each timed replacement. Each timed block gets a fresh operator, the scheme's field, the ordered source symbols and its required zero padding. The two prepared paths include input-view construction, padding, loading, whole-plan execution, binding to the encoder, repair generation and owned output. One-time plan resolution and the first-use setup performed on the predecessor are outside the timer. Every output is byte-checked against a directly rebuilt encoder after the timer. W03 also records a SHA-256 digest of the ordered repair payloads. The prepared API combines loading and execution in a single diagnostic interval.
+
+Set `test = "0.1.2-w03"` to run the registered W03 study at 1024 and 4096 bytes, eight repairs, and all eight standard K values. It includes V02 at both widths, every applicable W03 precheck, three ordinary workers with five samples each and three diagnostic observations. This profile has its own test identity and covers only those families. The full 0.1.2 suite includes all W03 widths and repair counts.
 
 W03 uses actual advertised reuse capabilities. Eval may compose a plan explicitly exported through a supported interface, but it must label that path and include all binding/loading work in its proper scope. It must not reimplement the coding algorithm to manufacture a reuse result. A missing reuse API causes that case to be skipped, while W01/W02 remain applicable.
 

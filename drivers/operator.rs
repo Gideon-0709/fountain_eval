@@ -226,18 +226,18 @@ impl Operator {
         }
     }
 }
-struct Observed {
-    inner: Selected,
+struct Observed<O> {
+    inner: O,
     probe: Arc<Probe>,
 }
-impl Drop for Observed {
+impl<O> Drop for Observed<O> {
     fn drop(&mut self) {
         self.probe.hit("drop");
     }
 }
 macro_rules! observed{($name:ident($($a:ident:$t:ty),*))=>{fn $name(&mut self,$($a:$t),*){self.probe.hit(stringify!($name));self.inner.$name($($a),*);}};}
 #[allow(deprecated)]
-impl DataOperator for Observed {
+impl<O: DataOperator> DataOperator for Observed<O> {
     fn insert_vector(&mut self, v: &[u8], id: usize) {
         self.probe.hit("write");
         self.inner.insert_vector(v, id);
@@ -278,11 +278,15 @@ impl DataOperator for Observed {
     }
 }
 pub fn boxed(width: usize, probe: Option<Arc<Probe>>) -> Box<dyn DataOperator> {
+    observe(raw(width), probe)
+}
+
+pub fn observe<O: DataOperator + 'static>(
+    inner: O,
+    probe: Option<Arc<Probe>>,
+) -> Box<dyn DataOperator> {
     match probe {
-        Some(probe) => Box::new(Observed {
-            inner: raw(width),
-            probe,
-        }),
-        None => Box::new(raw(width)),
+        Some(probe) => Box::new(Observed { inner, probe }),
+        None => Box::new(inner),
     }
 }

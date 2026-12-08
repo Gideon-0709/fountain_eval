@@ -190,3 +190,33 @@ fn first_use_and_diagnostics_are_quiet_with_separate_aggregate_counts() {
         r.diagnostics.push(event);
     }
 }
+
+#[test]
+fn current_suite_counts_prechecks_after_a_fatal_in_the_full_denominator() {
+    let mut r = support::record_version("native-2", "rq", "0.1.1");
+    r.built = Some(support::built(std::path::Path::new("/fixture/build")));
+    r.validation.clear();
+    let plan = r.recipe.as_ref().unwrap();
+    let cases = plan.validation_cases();
+    let mut p = DriverProgress::new(&r, "validate", 0, None);
+    p.observe(&hello(&r, 0, false));
+    for (i, id) in cases.iter().enumerate() {
+        let check = &plan.checks[id];
+        let event = if i == 0 || i + 1 == cases.len() {
+            json!({"event":"validation","case":id,"severity":"fatal","status":"failed","rule":"execution-integrity","message":"fixture"})
+        } else {
+            json!({"event":"validation","case":id,"severity":check.severity,"status":"passed","rule":check.rule})
+        };
+        let message = p.observe(&event.to_string());
+        if i == 0 {
+            assert!(message.unwrap().contains("continuing"));
+        } else {
+            assert!(message.is_none());
+        }
+    }
+    let count = cases.len();
+    assert!(
+        p.heartbeat()
+            .contains(&format!("{count}/{count} checks observed | 2 fatal"))
+    );
+}

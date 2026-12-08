@@ -1,7 +1,7 @@
 # Full RQ evaluation for the pinned Engine 3 and Arena pair.
 # Git credentials must allow access to both repositories.
 scheme = "rq"
-test = "0.1.0"
+test = "0.1.2"
 
 engine0 = "git+https://github.com/shhyang/erasure_coding_lib.git?package=fountain_engine&rev=2b603359f883448d257ec7c5401fc8a9b4054621"
-operator0 = "git+https://github.com/Gideon-0709/fountain-arena-operator.git?package=fountain-arena-operator&rev=dae4f66013806db127b79c07496986aca81b7e8a#MemoryDataOperator"
+operator0 = "git+https://github.com/Gideon-0709/fountain-arena-operator.git?package=fountain-arena-operator&rev=7cac336ff3a235cb0229e85350d71c05ef6ee8ef#MemoryDataOperator"

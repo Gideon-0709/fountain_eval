@@ -272,7 +272,28 @@ impl Composer<'_> {
                 }
             }
         }
-        if workspace_value.get("patch").is_some() || workspace_value.get("replace").is_some() {
+        let development_patches = matches!(
+            package.name.as_str(),
+            "fountain-optimized-engine" | "fountain-plan-optimizer"
+        ) && workspace_value
+            .get("patch")
+            .and_then(|p| p.get("crates-io"))
+            .and_then(toml::Value::as_table)
+            .is_some_and(|entries| {
+                entries.iter().all(|(key, value)| {
+                    matches!(
+                        key.as_str(),
+                        "fountain_engine"
+                            | "fountain-arena-operator"
+                            | "fountain_scheme"
+                            | "fountain_operators"
+                            | "fountain_utility"
+                    ) && value.get("path").is_some()
+                })
+            });
+        if (workspace_value.get("patch").is_some() && !development_patches)
+            || workspace_value.get("replace").is_some()
+        {
             return Err(
                 "unsupported: workspace patches require an explicit integration mapping".into(),
             );
@@ -377,6 +398,55 @@ pub fn operator_engine(resolver: &mut Resolver, operator: &Package) -> Result<Pa
     }
     resolver.registry("fountain_engine", "2.1.0")
 }
+fn probe_arena_replay(directory: &Path, logs: &Path) -> Result<bool> {
+    let examples = directory.join("examples");
+    fs::create_dir_all(&examples).map_err(|e| e.to_string())?;
+    fs::write(examples.join("w03_api.rs"), r#"
+fn main() {
+    let plan = tested_operator::PreparedBlockPlan::new(0, &[]);
+    tested_operator::MemoryDataOperator::new(1).replay_prepared_block(&[], &plan);
+    tested_operator::SegmentedDataOperator::with_segment_len(1, 128).replay_prepared_block(&[], &plan);
+}
+"#).map_err(|e| e.to_string())?;
+    // Cargo also needs a primary target before checking the example.
+    match cargo(
+        directory,
+        logs,
+        "w03-api",
+        &[
+            "check",
+            "--release",
+            "--example",
+            "w03_api",
+            "--message-format=json",
+        ],
+    ) {
+        Ok(_) => Ok(true),
+        Err(error) => {
+            let output =
+                fs::read_to_string(logs.join("w03-api.stdout")).map_err(|e| e.to_string())?;
+            let errors: Vec<Value> = output
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|m| m["message"]["level"] == "error")
+                .collect();
+            if !errors.is_empty()
+                && errors.iter().all(|m| {
+                    m["target"]["name"] == "w03_api"
+                        && matches!(
+                            m["message"]["code"]["code"].as_str(),
+                            Some("E0433" | "E0599")
+                        )
+                })
+            {
+                Ok(false)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
 pub struct BuildSelection<'a> {
     pub engine: &'a Package,
     pub operator: Option<&'a Package>,
@@ -410,12 +480,21 @@ pub fn prepare(
     let family = catalog::family(engine)?;
     let interface = catalog::interface(&family);
     let mut overrides = BTreeMap::new();
+    let facade = engine.name == "fountain-optimized-engine";
+    let trait_engine = if facade {
+        sibling(scheme, "fountain_engine")?
+    } else {
+        engine.clone()
+    };
     if family != "product-abi" {
-        overrides.insert("fountain_engine".into(), engine.clone());
+        overrides.insert("fountain_engine".into(), trait_engine.clone());
+        if facade && let Some(op) = operator {
+            overrides.insert(op.name.clone(), op.clone());
+        }
     }
     let utility = match family.as_str() {
         "native-2" => Some(resolver.registry("fountain_utility", "2.1.0")?),
-        "native-3" => Some(sibling(engine, "fountain_utility")?),
+        "native-3" => Some(sibling(&trait_engine, "fountain_utility")?),
         _ => None,
     };
     if family != "product-abi" {
@@ -572,7 +651,7 @@ pub fn prepare(
     } else {
         add(
             "fountain_engine",
-            "fountain_engine",
+            &engine.name,
             &engine_dir,
             engine_build.unwrap_or(&defaults),
         );
@@ -632,8 +711,8 @@ pub fn prepare(
     let callback_engine = manifest["dependencies"]["fountain_engine"]["path"]
         .as_str()
         .ok_or("missing callback engine")?;
-    let engine3 =
-        util::read_toml(&Path::new(callback_engine).join("Cargo.toml"))?["package"]["version"]
+    let engine3 = family == "native-3"
+        || util::read_toml(&Path::new(callback_engine).join("Cargo.toml"))?["package"]["version"]
             .as_str()
             .is_some_and(|v| v.starts_with("3."));
     util::toml_set(&mut manifest,"features",toml::Value::try_from(json!({"default":if engine3{vec!["engine3"]}else{vec![]},"engine3":[],"diagnostics":if family=="native-3"{vec!["fountain_engine/profiling"]}else{vec![]}})).unwrap());
@@ -645,7 +724,7 @@ pub fn prepare(
         None => catalog::SCALAR_OPERATOR.to_owned(),
     };
     for (name, contents) in [
-        ("main.rs", catalog::COMMON),
+        ("main.rs", catalog::driver_source(&recipe.identity.id)),
         ("operator.rs", catalog::OPERATOR),
         (
             "api.rs",
@@ -659,13 +738,52 @@ pub fn prepare(
         ("content.rs", catalog::CONTENT),
         ("findings.rs", catalog::FINDINGS),
         ("reference.rs", catalog::REFERENCE),
-        ("workloads.rs", catalog::WORKLOADS),
+        (
+            "workloads.rs",
+            catalog::workload_source(&recipe.identity.id),
+        ),
+        ("w03.rs", catalog::W03),
         ("contracts.rs", catalog::CONTRACTS),
         ("telemetry.rs", catalog::TELEMETRY),
     ] {
         fs::write(directory.join("src").join(name), contents).map_err(|e| e.to_string())?;
     }
     fs::write(directory.join("src/config.rs"),format!("pub const BUILD:&str={key:?};\npub const INTERFACE:&str={:?};\npub const TEST:&str={:?};\npub const OPERATOR:&str={implementation:?};\npub const FAMILY:&str={family:?};\npub const SCHEME:&str={:?};\n",interface.id,recipe.identity.id,environment["scheme"]["name"].as_str().ok_or("missing scheme selection")?)).map_err(|e|e.to_string())?;
+    // Test the exported API against the actual frozen dependency. Older Arena
+    // revisions share its package version and still support the per-operation baseline.
+    let arena_replay = catalog::has_replay_routes(&recipe.identity.id)
+        && family == "native-3"
+        && scope == crate::protocol::Scope::Pair
+        && implementation == "MemoryDataOperator"
+        && operator.is_some_and(|p| p.name == "fountain-arena-operator")
+        && probe_arena_replay(&directory, &logs)?;
+    util::toml_set(
+        &mut manifest["features"],
+        "arena-replay",
+        toml::Value::Array(Vec::new()),
+    );
+    if arena_replay {
+        manifest["features"]["default"]
+            .as_array_mut()
+            .unwrap()
+            .push("arena-replay".into());
+    }
+    util::write_toml(&directory.join("Cargo.toml"), &manifest)?;
+    let expanded;
+    let recipe = if arena_replay {
+        expanded = catalog::plan_with_replay(
+            &crate::protocol::TestReference {
+                version: recipe.identity.id.clone(),
+            },
+            &serde_json::from_value(environment["scheme"].clone()).map_err(|e| e.to_string())?,
+            &family,
+            scope,
+            true,
+        )?;
+        &expanded
+    } else {
+        recipe
+    };
     let plan_text = serde_json::to_string(recipe).map_err(|e| e.to_string())?;
     use std::io::Write;
     writeln!(
@@ -768,9 +886,42 @@ pub fn prepare(
         ));
     }
     if family != "product-abi"
-        && engines[0]["manifest_path"] != engine_dir.join("Cargo.toml").to_string_lossy().as_ref()
+        && engines[0]["manifest_path"]
+            != directory
+                .join("sources")
+                .join(&trait_engine.source.digest)
+                .join(&trait_engine.manifest)
+                .to_string_lossy()
+                .as_ref()
     {
         return Err("built engine is not the selected engine".into());
+    }
+    if facade {
+        let packages = graph["packages"].as_array().unwrap();
+        let selected = packages
+            .iter()
+            .find(|p| {
+                p["name"] == engine.name
+                    && p["manifest_path"]
+                        == engine_dir.join("Cargo.toml").to_string_lossy().as_ref()
+            })
+            .ok_or("missing optimized engine")?;
+        let root = &graph["resolve"]["root"];
+        let nodes = graph["resolve"]["nodes"]
+            .as_array()
+            .ok_or("missing driver graph")?;
+        let node = nodes
+            .iter()
+            .find(|n| n["id"] == *root)
+            .ok_or("missing driver root")?;
+        if !node["deps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["name"] == "fountain_engine" && d["pkg"] == selected["id"])
+        {
+            return Err("driver is not bound to optimized engine".into());
+        }
     }
     let selected_scheme_manifest = directory
         .join("sources")
@@ -800,6 +951,7 @@ pub fn prepare(
         "driver",
         "diagnostic-driver",
         "src/content.rs",
+        "src/w03.rs",
         "src/reference.rs",
         "src/workloads.rs",
         "src/contracts.rs",
@@ -921,7 +1073,7 @@ pub fn prepare(
         interface,
         family,
         implementation: implementation.into(),
-        components: json!({"scope":scope,"engine":if scope == crate::protocol::Scope::Operator {None} else {Some(engine.identity())},"operator":operator.map(Package::identity),"support_engine":if scope == crate::protocol::Scope::Operator {Some(engine.identity())} else {None},"validation_operator":if operator.is_none(){Some("embedded scalar reference; validation outside plan timers")}else{None},"scheme":scheme.identity(),"scheme_selection":environment["scheme"],"implementation":implementation,"build_options":requested_build,"dependencies":closure,"input_sources":input_sources}),
+        components: json!({"scope":scope,"engine":if scope == crate::protocol::Scope::Operator {None} else {Some(engine.identity())},"operator":operator.map(Package::identity),"support_engine":if scope == crate::protocol::Scope::Operator {Some(engine.identity())} else {None},"validation_operator":if operator.is_none(){Some("embedded scalar reference; validation outside plan timers")}else{None},"scheme":scheme.identity(),"scheme_selection":environment["scheme"],"implementation":implementation,"arena_prepared_replay":arena_replay,"build_options":requested_build,"dependencies":closure,"input_sources":input_sources}),
         dependency_graph: json!({"driver":graph,"diagnostic_driver":diagnostic_graph,"product":product_graph}),
         bindings: json!(composer.bindings),
         product_library,

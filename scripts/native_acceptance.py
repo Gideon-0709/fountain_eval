@@ -15,6 +15,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, default=Path("target/debug/feval"))
     parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--scheme-source", help="Explicit scheme source reference for testing against a frozen dependency")
     parser.add_argument("--faults", action="store_true", help="Check deliberately failing fixtures")
     parser.add_argument("--reproduction", action="store_true", help="Check frozen execution and cache integrity")
     args = parser.parse_args()
@@ -32,6 +33,9 @@ def main():
     reports = workspace / "reports"
     starter_path = workspace / "fountain-eval.toml"
     starter = starter_path.read_text()
+    if args.scheme_source:
+        starter = starter.replace('scheme = "rq"', f'scheme = {{ name = "rq", source = {json.dumps(args.scheme_source)} }}')
+        starter_path.write_text(starter)
     ledger = []
 
     def command(label, arguments, expected, interrupt=False):
@@ -180,7 +184,11 @@ pub mod ops {{
     def run(label, operator=None, *, engine=engine_ref, test=starter["test"],
             scheme=starter["scheme"], defaults=False, expected=4, interrupt=False):
         config = workspace / f"{label}.toml"
-        text = f"engine0 = {json.dumps(engine)}\nscheme = {json.dumps(scheme)}\ntest = {json.dumps(test)}\n"
+        if isinstance(scheme, dict):
+            scheme_value = "{ " + ", ".join(f"{key} = {json.dumps(value)}" for key, value in scheme.items()) + " }"
+        else:
+            scheme_value = json.dumps(scheme)
+        text = f"engine0 = {json.dumps(engine)}\nscheme = {scheme_value}\ntest = {json.dumps(test)}\n"
         if operator:
             enabled = "true" if defaults else "false"
             text += (
@@ -196,13 +204,17 @@ pub mod ops {{
     gated = run("disabled-operator-type", fixture("gated-operator", ""), defaults=True)
     assert gated["stage"] == "build" and "ops" in "\n".join(gated["failure_details"])
     wrong = run("wrong-output", fixture("wrong-output", ""))
-    assert wrong["stage"] == "validate" and wrong["sample_count"] == 0
-    assert wrong["correctness"]["fatal_failures"]
-    checks = [row for row in wrong["coverage"]["cases"] if row["validation"]["status"] != "skipped"]
-    for row in checks:
-        is_validation = any(family.startswith("V") for family in row["family"].split(","))
-        expected = {"passed", "failed"} if is_validation else {"not_executed"}
-        assert row["validation"]["status"] in expected
+    assert wrong["stage"] == "complete" and wrong["status"] == "failed"
+    assert wrong["sample_count"] > 0 and wrong["diagnostic_count"] > 0
+    assert wrong["coverage"]["status"] == "completed_with_failures"
+    failures = wrong["correctness"]["fatal_failures"]
+    assert any(event.get("phase") == "validate" for event in failures)
+    assert any(event.get("phase") in {"measure", "diagnose", "first-use"} for event in failures)
+    for row in wrong["coverage"]["cases"]:
+        assert row["validation"]["status"] in {"passed", "failed", "skipped"}
+        for phase in ("measurement", "diagnostics"):
+            assert row[phase]["status"] in {"recorded", "failed", "skipped", "not_applicable"}
+        assert row["measurement"].get("accepted") is not True
     graph = wrong["build"]["dependency_graph"]["driver"]
     fixture_id = next(package["id"] for package in graph["packages"] if package["name"] == "acceptance-operator")
     features = next(node["features"] for node in graph["resolve"]["nodes"] if node["id"] == fixture_id)

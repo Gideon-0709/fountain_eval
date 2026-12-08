@@ -17,7 +17,11 @@ pub struct Decoder {
     inner: fountain_engine::Decoder,
     k: usize,
 }
+#[cfg(feature = "arena-replay")]
+use crate::workloads::w03::{Replay as W03Replay, SEGMENT_BYTES};
 pub struct Plan {
+    #[cfg(feature = "arena-replay")]
+    prepared: Option<(tested_operator::PreparedBlockPlan, W03Replay)>,
     inner: Encoder,
     operations: Vec<Operation>,
     block_k: usize,
@@ -179,6 +183,8 @@ impl Plan {
                 .unwrap_or(fountain_engine::types::GF2_FIELD_POLY);
             inner.manager.execute_only();
             Plan {
+                #[cfg(feature = "arena-replay")]
+                prepared: None,
                 inner: Encoder {
                     inner,
                     base: params.num_total(),
@@ -196,6 +202,15 @@ impl Plan {
             _ => unreachable!(),
         }
     }
+    #[cfg(feature = "arena-replay")]
+    pub fn prepare_replay(&mut self, route: W03Replay) {
+        if route != W03Replay::Baseline {
+            self.prepared = Some((
+                tested_operator::PreparedBlockPlan::new(self.block_k, &self.operations),
+                route,
+            ));
+        }
+    }
     pub fn export(&self) -> Vec<Operation> {
         self.operations.clone()
     }
@@ -207,6 +222,42 @@ impl Plan {
         stages: &mut Stages,
     ) {
         assert_eq!(source.len(), self.inner.k * width);
+        #[cfg(feature = "arena-replay")]
+        if let Some((plan, route)) = &self.prepared {
+            let mut sources = Vec::with_capacity(self.block_k);
+            sources.extend(source.chunks_exact(width));
+            let zero = if self.block_k > self.inner.k {
+                vec![0; width]
+            } else {
+                Vec::new()
+            };
+            sources.resize(self.block_k, zero.as_slice());
+            // Both concrete APIs load the new block and run the entire cached program in one call.
+            let op = match route {
+                W03Replay::Whole => {
+                    let mut arena = tested_operator::MemoryDataOperator::new(width);
+                    arena.config_finite_field(self.field);
+                    stages.mark("storage-field-and-input-views");
+                    arena.replay_prepared_block(&sources, plan);
+                    operator::observe(arena, probe)
+                }
+                W03Replay::Segmented => {
+                    let mut arena = tested_operator::SegmentedDataOperator::with_segment_len(
+                        width,
+                        SEGMENT_BYTES,
+                    );
+                    arena.config_finite_field(self.field);
+                    stages.mark("storage-field-and-input-views");
+                    arena.replay_prepared_block(&sources, plan);
+                    operator::observe(arena, probe)
+                }
+                W03Replay::Baseline => unreachable!("baseline has no prepared slot plan"),
+            };
+            stages.mark("load-and-replay-prepared-block");
+            self.inner.inner.manager.set_operator(op);
+            stages.mark("bind-operator");
+            return;
+        }
         let mut op = operator::boxed(width, probe);
         op.config_finite_field(self.field);
         stages.mark("storage-and-field-setup");

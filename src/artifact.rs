@@ -20,7 +20,9 @@ pub const MARKDOWN_FILE: &str = "report.md";
 const INDEX_FILE: &str = "index.json.lzma";
 const LEGACY_REFERENCE_HEADER: &str = "\n\n[feval-result-v2]: ";
 const LEGACY_COMMENT_HEADER: &str = "\n<!-- fountain-eval-result\n";
-const LIMIT: u64 = 64 * 1024 * 1024;
+const LEGACY_INDEX_BYTES: u64 = 64 * 1024 * 1024;
+const DIRECTORY_INDEX_BYTES: u64 = 256 * 1024 * 1024;
+const LZMA_MEMORY_KIB: u32 = 64 * 1024;
 
 pub(crate) fn valid_run_id(id: &str) -> bool {
     !id.is_empty()
@@ -148,11 +150,12 @@ impl Component {
         if q.e.digest != util::digest(&q.e.conditions) {
             return Err("environment identity mismatch".into());
         }
-        let plan = catalog::plan(
+        let plan = catalog::plan_with_replay(
             &self.request.test,
             &self.request.scheme,
             q.i.id.split('@').next().unwrap_or(""),
             self.request.components.scope().map_err(|e| e.to_string())?,
+            q.c["arena_prepared_replay"] == true,
         )?;
         if self.plan.as_ref().map(util::digest) != Some(util::digest(&plan)) {
             return Err("stored test plan differs from its registered content".into());
@@ -396,7 +399,8 @@ pub fn load(path: &Path) -> Result<(String, Snapshot)> {
             .map_err(|e| format!("{}: {e}", index.display()))?
     {
         let file = fs::File::open(&index).map_err(|e| format!("{}: {e}", index.display()))?;
-        let stored: StoredIndex<Snapshot> = read_json(lzma_reader(BufReader::new(file))?)?;
+        let stored: StoredIndex<Snapshot> =
+            read_json(lzma_reader(BufReader::new(file))?, DIRECTORY_INDEX_BYTES)?;
         if stored.markdown_sha256 != util::hash(&text)
             || stored.snapshot_sha256 != util::digest(&stored.snapshot)
         {
@@ -412,10 +416,16 @@ fn load_embedded(text: &str) -> Result<(String, Snapshot)> {
     let (body, snapshot): (_, Snapshot) =
         if let Some((body, data)) = text.rsplit_once(LEGACY_REFERENCE_HEADER) {
             let bytes = read_legacy_references(body, data)?;
-            (body, read_json(lzma_reader(bytes.as_slice())?)?)
+            (
+                body,
+                read_json(lzma_reader(bytes.as_slice())?, LEGACY_INDEX_BYTES)?,
+            )
         } else if let Some((body, data)) = text.rsplit_once(LEGACY_COMMENT_HEADER) {
             let bytes = read_legacy_comment(body, data)?;
-            (body, read_json(ZlibDecoder::new(bytes.as_slice()))?)
+            (
+                body,
+                read_json(ZlibDecoder::new(bytes.as_slice()), LEGACY_INDEX_BYTES)?,
+            )
         } else {
             return Err(format!(
                 "report index missing. Keep {INDEX_FILE} beside {MARKDOWN_FILE}"
@@ -470,16 +480,16 @@ fn checked_payload(body: &str, digest: &str, encoded: &str) -> Result<Vec<u8>> {
 }
 
 fn lzma_reader<R: Read>(reader: R) -> Result<LzmaReader<R>> {
-    LzmaReader::new_mem_limit(reader, (LIMIT / 1024) as u32, None).map_err(|e| e.to_string())
+    LzmaReader::new_mem_limit(reader, LZMA_MEMORY_KIB, None).map_err(|e| e.to_string())
 }
 
-fn read_json<T: DeserializeOwned>(reader: impl Read) -> Result<T> {
+fn read_json<T: DeserializeOwned>(reader: impl Read, limit: u64) -> Result<T> {
     let mut data = Vec::new();
     reader
-        .take(LIMIT + 1)
+        .take(limit + 1)
         .read_to_end(&mut data)
         .map_err(|e| e.to_string())?;
-    if data.len() as u64 > LIMIT {
+    if data.len() as u64 > limit {
         return Err("report index exceeds size limit".into());
     }
     serde_json::from_slice(&data).map_err(|e| e.to_string())

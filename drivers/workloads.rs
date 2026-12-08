@@ -1,4 +1,6 @@
 //! T-owned correctness, individual-operation, chain and integrated workloads.
+#[path = "w03.rs"]
+pub(crate) mod w03;
 use crate::findings::{self, Contract, FailureKind as Kind};
 use crate::{
     Probe, Stages, api,
@@ -164,6 +166,8 @@ pub fn prepare(c: &Case) -> Prepared {
         (c.workload == "reuse-encode").then(|| reference::bytes(c.k * c.width, c.seed ^ 0x22_12));
     let plan = if let Some(bytes) = &predecessor {
         let mut plan = api::Plan::new(scheme(c), c.k);
+        #[cfg(feature = "arena-replay")]
+        plan.prepare_replay(w03::Replay::of(c));
         plan.load(c.width, bytes, None, &mut Stages::disabled());
         Some(RefCell::new(plan))
     } else {
@@ -1258,13 +1262,19 @@ fn encode(c: &Case, p: &Prepared, diagnostic: bool) -> Outcome {
     let ns = batch_total.unwrap_or(ready);
     let stages = stages.value(lifecycle);
     let links = link_coverage(c, &stages, diagnostic);
+    let replay_evidence = (c.workload == "reuse-encode").then(|| {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for symbol in outputs.iter().flatten() { hash.update(symbol); }
+        json!({"route": w03::Replay::of(c).name(), "repair_sha256": format!("{:x}",hash.finalize())})
+    });
     Outcome {
         ns,
         witness: p.source_digest.clone(),
         resources,
         observation: None,
         status: "completed".into(),
-        details: json!({"input_digest":p.source_digest,"output_bytes":generated,"repair_output_bytes":if source_outputs{0}else{generated},"retained_input_bytes":c.blocks*c.k*c.width,"blocks":c.blocks,"block_timeline":timeline,"first_block_ready_ns":first.1,"plan_constructed_ns":plan_constructed,"max_block_gap_ns":gaps.iter().max(),"batch_total_ns":batch_total,"output_ready_ns":ready,"component_released_ns":released,"release_ns":released.map(|_| release_ns),"lifecycle_ns":lifecycle,"stages":stages,"link_coverage":links,"implementation":implementation,"probe":probe.map(|p|p.snapshot()),"reuse_scope":if c.workload=="reuse-encode"{"prepared plan; replacement/loading included; creation excluded"}else{"creation included where required by workflow"}}),
+        details: json!({"cached_replay":replay_evidence,"input_digest":p.source_digest,"output_bytes":generated,"repair_output_bytes":if source_outputs{0}else{generated},"retained_input_bytes":c.blocks*c.k*c.width,"blocks":c.blocks,"block_timeline":timeline,"first_block_ready_ns":first.1,"plan_constructed_ns":plan_constructed,"max_block_gap_ns":gaps.iter().max(),"batch_total_ns":batch_total,"output_ready_ns":ready,"component_released_ns":released,"release_ns":released.map(|_| release_ns),"lifecycle_ns":lifecycle,"stages":stages,"link_coverage":links,"implementation":implementation,"probe":probe.map(|p|p.snapshot()),"reuse_scope":if c.workload=="reuse-encode"{"prepared plan; replacement/loading included; creation excluded"}else{"creation included where required by workflow"}}),
     }
 }
 fn round_trip(c: &Case, p: &Prepared, diagnostic: bool) -> Outcome {

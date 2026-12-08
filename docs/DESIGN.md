@@ -69,7 +69,7 @@ The content version selects the full catalog, not an individual suite or categor
 
 Formal test content has four categories: validation tests (V), operation tests (O), link tests (L) and workflow tests (W). Encoding-plan generation is an engine stage within link testing, not an atomic operation or fifth category. Plan reuse inside complete encoding is workflow testing. The registered formal content implements these four categories; driver and framework acceptance remain separate from component pass/fail results.
 
-The [0.1.0 test plan and report guide](TEST.md) defines the concrete formal cases, their relationships, measurement boundaries and report interpretation. Automatically generated reports record which combinations actually executed and which were blocked by component failures.
+The [0.1.2 test plan and report guide](TEST.md) defines the concrete formal cases, their relationships, measurement boundaries and report interpretation. Automatically generated reports record which combinations actually executed and which were blocked by component failures.
 
 ## Multiple C selections and single components
 
@@ -123,7 +123,7 @@ T owns deterministic inputs, the scalar reference, fatal/warning severity, workl
 
 Defined-domain errors are fatal. Registered ambiguous boundaries produce warnings alongside their actual performance. Diagnostic instrumentation is separate from ordinary performance measurement. Exclusive intervals can add up only within the same observed flow; inclusive counters and independent microbenchmarks cannot be summed into another sample's total.
 
-V runs first, in V01–V11 family order with stable case IDs within each family. Each independent V case owns its fixture; a caught case failure is retained and does not stop other V cases. Any V fatal blocks O/L/W prechecks and measurements after V completes. Warnings do not block them. Successful V is followed by applicable performance prechecks and measurement. Crashes, timeouts and interruption retain completed observations and explicitly unexecuted cases.
+V runs first, in V01–V11 family order with stable case IDs within each family. Each independent V case owns its fixture; a caught case failure is retained and does not stop other V cases. The 0.1.1 suite attempts every applicable performance precheck, measurement and diagnostic after V. Individual failures are retained with their case and phase. The final component verdict excludes failed components from comparison. An explicit 0.1.0 selection reproduces its original fatal gate. Crashes, timeouts and interruption retain completed observations and explicitly unexecuted cases.
 
 Every successful C requires its complete applicable validation, sample and diagnostic coverage. A valid bounded recovery observation can be incomplete without claiming successful throughput.
 

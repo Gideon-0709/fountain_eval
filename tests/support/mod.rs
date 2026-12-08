@@ -55,7 +55,10 @@ pub fn compare(left: &Record, right: &Record) -> util::Result<serde_json::Value>
     )
 }
 pub fn record(family: &str, scheme: &str) -> Record {
-    let configuration = fountain_eval::config::Configuration::parse("/fixture/fountain-eval.toml".into(),format!("engine0 = \"registry:fountain_engine@2.1.0\"\noperator0 = \"registry:fountain_operators@2.0.0#SlabDataOperator\"\nscheme = {scheme:?}\ntest = \"0.1.0\"\n")).unwrap();
+    record_version(family, scheme, "0.1.0")
+}
+pub fn record_version(family: &str, scheme: &str, version: &str) -> Record {
+    let configuration = fountain_eval::config::Configuration::parse("/fixture/fountain-eval.toml".into(),format!("engine0 = \"registry:fountain_engine@2.1.0\"\noperator0 = \"registry:fountain_operators@2.0.0#SlabDataOperator\"\nscheme = {scheme:?}\ntest = {version:?}\n")).unwrap();
     let configuration = configuration.selection(&configuration.selections[0]);
     let request = configuration.request.clone();
     let recipe = catalog::plan(
@@ -86,6 +89,7 @@ pub fn record(family: &str, scheme: &str) -> Record {
         })
         .collect();
     Record {
+        execution_failures: Vec::new(),
         format_version: 1,
         timing: Default::default(),
         run_id: "fixture".into(),

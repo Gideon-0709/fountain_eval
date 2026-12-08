@@ -147,3 +147,32 @@ fn link_and_lifecycle_share_the_corresponding_workflow_measurement() {
             .all(|c| c.payload_bytes() == 0)
     );
 }
+
+#[test]
+fn focused_w03_preserves_inputs_and_distinguishes_the_two_prepared_routes() {
+    use fountain_eval::{catalog, content, protocol::TestReference, w03};
+    use std::collections::BTreeMap;
+
+    let test: TestReference = catalog::W03_FOCUSED.parse().unwrap();
+    let recipe = catalog::recipe(&test).unwrap();
+    let baseline: BTreeMap<_, _> = content::cases()
+        .into_iter()
+        .map(|c| (c.id.clone(), c))
+        .collect();
+    assert_eq!(recipe.checks.len(), 2 + 2 * 8 * 2 * 3);
+    for check in recipe.checks.values() {
+        let c = &check.spec;
+        assert!(matches!(c.width, 1024 | 4096));
+        if c.family == "V02" {
+            continue;
+        }
+        assert_eq!((c.family.as_str(), c.repairs), ("W03", 8));
+        let route = w03::Replay::of(c);
+        let mut original = c.clone();
+        if route != w03::Replay::Baseline {
+            original.id = c.id.rsplit_once('/').unwrap().0.into();
+            assert_eq!(original.requires.pop().as_deref(), Some(w03::CAPABILITY));
+        }
+        assert_eq!(Some(&original), baseline.get(&original.id));
+    }
+}
